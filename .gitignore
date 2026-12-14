@@ -6,18 +6,43 @@ Thumbs.db
 *.swp
 *.swo
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
+# Private Findings (strictly local-only; never commit)
+findings-private/
 
-# Node
-node_modules/
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock.bak
 
-# Secrets & local env
+# C / C++
+build/
+cmake-build-*/
+*.o
+*.obj
+*.so
+*.dylib
+*.a
+*.out
+
+# Java
+*.class
+*.jar
+*.war
+*.ear
+.gradle/
+out/
+
+# Secrets & local environment
 .env
 .env.*
 *.key
 *.pem
+*.p12
+*.jks
+
+# Local Docker & database volumes
+.docker-data/
+pgdata/
+redis-data/
+*.sqlite
+*.db
