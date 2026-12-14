@@ -1,7 +1,7 @@
 # GC-EXCHANGE Verification Evidence Report (`GCEX-001`)
 
-- **Generated At (UTC):** `2026-12-14T09:16:47.053693+00:00`
-- **Git Commit:** `57381f3`
+- **Generated At (UTC):** `2026-12-14T09:26:40.932565+00:00`
+- **Git Commit:** `745f58c`
 - **Deterministic Seed:** `20261214`
 - **Overall Status:** **PASS (ALL GREEN)**
 - **Stack Mode:** 100% Python-Free, Isolated Synthetic Rust Laboratory
