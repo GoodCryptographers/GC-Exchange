@@ -7,6 +7,8 @@ members = [
     "crates/exchange-api",
     "crates/invariant-checker",
     "crates/evidence-reporter",
+    "crates/matching-engine",
+    "crates/chain-finality",
 ]
 
 [workspace.package]

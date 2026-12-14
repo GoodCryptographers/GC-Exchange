@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Guard against committed private findings
+        run: |
+          if [ -n "$(git ls-files findings-private)" ]; then
+            echo "ERROR: findings-private files are tracked in git!"
+            git ls-files findings-private
+            exit 1
+          fi
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Run workspace tests
+        working-directory: lab
+        run: cargo test --workspace
+
+      - name: Run clippy
+        working-directory: lab
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run evidence reporter
+        working-directory: lab
+        run: cargo run -p evidence-reporter -- --output-dir ../reports --seed 20261214

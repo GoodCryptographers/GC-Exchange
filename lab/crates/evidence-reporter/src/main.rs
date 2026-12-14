@@ -8,12 +8,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+use chain_finality::{ChainFinalitySummary, run_reorg_finality_suite};
 use chrono::{DateTime, Utc};
 use crypto_harness::{
     FrostRunSummary, WycheproofSuiteSummary, run_frost_security_suite,
     run_wycheproof_ecdsa_secp256k1, run_wycheproof_ed25519,
 };
 use invariant_checker::{InvariantSuiteSummary, run_deterministic_invariant_simulation};
+use matching_engine::{MatchingEngineSummary, run_matching_invariant_suite};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -28,6 +30,8 @@ struct EvidenceBundle {
     wycheproof_ecdsa_secp256k1: WycheproofSuiteSummary,
     frost_security_suite: FrostRunSummary,
     invariant_simulation: InvariantSuiteSummary,
+    matching_engine_suite: MatchingEngineSummary,
+    chain_finality_suite: ChainFinalitySummary,
 }
 
 fn current_git_sha() -> String {
@@ -89,6 +93,32 @@ fn render_markdown(b: &EvidenceBundle) -> String {
 | Policy Velocity Cap Enforced (`H-004`) | `{vel}` |
 | 1-to-1 FROST Authorization Binding Verified (`H-009`) | `{bind}` |
 | Hash-Chained Audit Continuity (`H-010`) | `{audit}` ({audit_cnt} events) |
+
+---
+
+## 4. Integer-Tick Matching Engine Invariants (`GCEX-04` / `H-006`)
+
+| Invariant | Result |
+| :--- | :--- |
+| Orders Processed / Fills Executed (Seed `{seed}`) | `{me_orders}` / `{me_fills}` |
+| Total Fees Collected (Atomic Units) | `{me_fees}` |
+| Dust Leaked (Atomic Units) | `{me_dust}` |
+| Price-Time Priority Holds | `{me_ptp}` |
+| Base & Quote Ledger Conservation Holds | `{me_cons}` |
+| Overall Status | `{me_st}` |
+
+---
+
+## 5. Synthetic Chain Reorg & Deposit Finality (`GCEX-07` / `H-008`)
+
+| Invariant | Result |
+| :--- | :--- |
+| Blocks / Reorgs Simulated (Seed `{seed}`) | `{cf_blocks}` / `{cf_reorgs}` |
+| Deposits Finalized / Quarantined on Reorg | `{cf_fin}` / `{cf_quar}` |
+| Duplicate Credits Prevented | `{cf_dup}` |
+| Ledger Conservation Holds | `{cf_cons}` |
+| Hash-Chained Audit Continuity | `{cf_audit}` |
+| Overall Status | `{cf_st}` |
 "#,
         sprint = b.sprint_id,
         ts = b.generated_at.to_rfc3339(),
@@ -130,6 +160,21 @@ fn render_markdown(b: &EvidenceBundle) -> String {
         bind = b.invariant_simulation.frost_authorization_binding_verified,
         audit = b.invariant_simulation.audit_chain_valid,
         audit_cnt = b.invariant_simulation.audit_events_recorded,
+        me_orders = b.matching_engine_suite.orders_processed,
+        me_fills = b.matching_engine_suite.fills_executed,
+        me_fees = b.matching_engine_suite.total_fees_atomic,
+        me_dust = b.matching_engine_suite.dust_leaked_atomic,
+        me_ptp = b.matching_engine_suite.price_time_priority_holds,
+        me_cons = b.matching_engine_suite.conservation_holds,
+        me_st = if b.matching_engine_suite.is_green() { "PASS" } else { "FAIL" },
+        cf_blocks = b.chain_finality_suite.blocks_simulated,
+        cf_reorgs = b.chain_finality_suite.reorgs_simulated,
+        cf_fin = b.chain_finality_suite.deposits_finalized,
+        cf_quar = b.chain_finality_suite.deposits_quarantined_or_reversed,
+        cf_dup = b.chain_finality_suite.duplicate_credits_prevented,
+        cf_cons = b.chain_finality_suite.ledger_conservation_holds,
+        cf_audit = b.chain_finality_suite.audit_chain_valid,
+        cf_st = if b.chain_finality_suite.is_green() { "PASS" } else { "FAIL" },
     )
 }
 
@@ -157,11 +202,15 @@ fn main() {
     let wycheproof_ecdsa_secp256k1 = run_wycheproof_ecdsa_secp256k1();
     let frost_security_suite = run_frost_security_suite(seed);
     let invariant_simulation = run_deterministic_invariant_simulation(seed, 200);
+    let matching_engine_suite = run_matching_invariant_suite(seed);
+    let chain_finality_suite = run_reorg_finality_suite(seed);
 
     let all_checks_green = wycheproof_ed25519.is_green()
         && wycheproof_ecdsa_secp256k1.is_green()
         && frost_security_suite.is_green()
-        && invariant_simulation.is_green();
+        && invariant_simulation.is_green()
+        && matching_engine_suite.is_green()
+        && chain_finality_suite.is_green();
 
     let bundle = EvidenceBundle {
         programme: "GC-EXCHANGE".to_string(),
@@ -174,6 +223,8 @@ fn main() {
         wycheproof_ecdsa_secp256k1,
         frost_security_suite,
         invariant_simulation,
+        matching_engine_suite,
+        chain_finality_suite,
     };
 
     fs::create_dir_all(&output_dir).expect("failed to create output directory");

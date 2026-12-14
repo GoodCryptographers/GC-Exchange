@@ -5,10 +5,14 @@
 
 use std::sync::{Arc, Mutex};
 
+pub mod auth;
+
+use auth::{ApiAuthGuard, ApiScope, require_scope_middleware};
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
+    middleware,
     response::IntoResponse,
     routing::{get, post},
 };
@@ -59,6 +63,40 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/withdrawals", post(request_withdrawal))
         .route("/v1/withdrawals/{intent_id}/approve", post(approve_withdrawal))
         .route("/v1/ledger/invariants", get(ledger_invariants))
+        .with_state(state)
+}
+
+/// Builds the exchange API router protected by Ed25519 request signatures and scoped keys (`H-007`).
+pub fn build_authenticated_router(state: AppState, auth_guard: ApiAuthGuard) -> Router {
+    let read_routes = Router::new()
+        .route("/v1/ledger/invariants", get(ledger_invariants))
+        .route_layer(middleware::from_fn_with_state(
+            (auth_guard.clone(), ApiScope::Read),
+            require_scope_middleware,
+        ));
+
+    let trade_routes = Router::new()
+        .route("/v1/accounts", post(create_account))
+        .route("/v1/deposits", post(deposit))
+        .route("/v1/transfers", post(transfer))
+        .route_layer(middleware::from_fn_with_state(
+            (auth_guard.clone(), ApiScope::Trade),
+            require_scope_middleware,
+        ));
+
+    let withdraw_routes = Router::new()
+        .route("/v1/withdrawals", post(request_withdrawal))
+        .route("/v1/withdrawals/{intent_id}/approve", post(approve_withdrawal))
+        .route_layer(middleware::from_fn_with_state(
+            (auth_guard, ApiScope::Withdraw),
+            require_scope_middleware,
+        ));
+
+    Router::new()
+        .route("/health", get(health))
+        .merge(read_routes)
+        .merge(trade_routes)
+        .merge(withdraw_routes)
         .with_state(state)
 }
 
@@ -509,5 +547,349 @@ mod tests {
         assert!(inv.ledger.is_green());
         assert!(inv.audit_chain_valid);
         assert!(inv.audit_event_count >= 5);
+    }
+
+    fn make_signing_key(byte_seed: u8) -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[byte_seed; 32])
+    }
+
+    fn make_guard_and_keys() -> (
+        ApiAuthGuard,
+        ed25519_dalek::SigningKey,
+        ed25519_dalek::SigningKey,
+        ed25519_dalek::SigningKey,
+    ) {
+        let read_sk = make_signing_key(1);
+        let trade_sk = make_signing_key(2);
+        let withdraw_sk = make_signing_key(3);
+
+        let guard = ApiAuthGuard::new(vec![
+            auth::ApiKeyEntry {
+                key_id: "key-read".to_string(),
+                verifying_key: read_sk.verifying_key(),
+                scopes: BTreeSet::from([ApiScope::Read]),
+            },
+            auth::ApiKeyEntry {
+                key_id: "key-trade".to_string(),
+                verifying_key: trade_sk.verifying_key(),
+                scopes: BTreeSet::from([ApiScope::Read, ApiScope::Trade]),
+            },
+            auth::ApiKeyEntry {
+                key_id: "key-admin".to_string(),
+                verifying_key: withdraw_sk.verifying_key(),
+                scopes: BTreeSet::from([ApiScope::Read, ApiScope::Trade, ApiScope::Withdraw]),
+            },
+        ]);
+
+        (guard, read_sk, trade_sk, withdraw_sk)
+    }
+
+    fn signed_request(
+        method: &str,
+        uri: &str,
+        body_bytes: Vec<u8>,
+        key_id: &str,
+        signing_key: &ed25519_dalek::SigningKey,
+        timestamp_ms: i64,
+        nonce: &str,
+    ) -> Request<Body> {
+        let parsed_uri: axum::http::Uri = uri.parse().unwrap();
+        let sig_hex = auth::sign_canonical_request(
+            signing_key,
+            method,
+            parsed_uri.path(),
+            parsed_uri.query(),
+            &body_bytes,
+            timestamp_ms,
+            nonce,
+        );
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header(auth::HEADER_KEY_ID, key_id)
+            .header(auth::HEADER_TIMESTAMP_MS, timestamp_ms.to_string())
+            .header(auth::HEADER_NONCE, nonce)
+            .header(auth::HEADER_SIGNATURE, sig_hex)
+            .body(Body::from(body_bytes))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn authenticated_router_valid_requests_and_public_health_succeed() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, read_sk, trade_sk, _) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+
+        // /health is public without auth headers.
+        let health_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+
+        // Valid Trade-scoped signed request creates account (201 CREATED).
+        let now_ms = Utc::now().timestamp_millis();
+        let body = serde_json::json!({ "account_id": "auth_user_1", "asset": "SYN_BTC" })
+            .to_string()
+            .into_bytes();
+        let req = signed_request(
+            "POST",
+            "/v1/accounts",
+            body,
+            "key-trade",
+            &trade_sk,
+            now_ms,
+            "nonce-acct-1",
+        );
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // Valid Read-scoped signed request with reordered query params succeeds (200 OK).
+        // Client signs canonical sorted query (`a=1&b=2`), sends `?b=2&a=1`.
+        let sig_hex = auth::sign_canonical_request(
+            &read_sk,
+            "GET",
+            "/v1/ledger/invariants",
+            Some("a=1&b=2"),
+            b"",
+            now_ms,
+            "nonce-read-1",
+        );
+        let req = Request::builder()
+            .method("GET")
+            .uri("/v1/ledger/invariants?b=2&a=1")
+            .header(auth::HEADER_KEY_ID, "key-read")
+            .header(auth::HEADER_TIMESTAMP_MS, now_ms.to_string())
+            .header(auth::HEADER_NONCE, "nonce-read-1")
+            .header(auth::HEADER_SIGNATURE, sig_hex)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn authenticated_router_rejects_cross_endpoint_and_cross_method_replay() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, _, _, admin_sk) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+
+        let now_ms = Utc::now().timestamp_millis();
+        let body = serde_json::json!({ "account_id": "u1", "asset": "SYN_BTC" })
+            .to_string()
+            .into_bytes();
+
+        // Sign for POST /v1/accounts, replay on POST /v1/deposits -> 401 UNAUTHORIZED.
+        let sig_for_accounts = auth::sign_canonical_request(
+            &admin_sk,
+            "POST",
+            "/v1/accounts",
+            None,
+            &body,
+            now_ms,
+            "nonce-cross-ep",
+        );
+        let req_wrong_path = Request::builder()
+            .method("POST")
+            .uri("/v1/deposits")
+            .header("content-type", "application/json")
+            .header(auth::HEADER_KEY_ID, "key-admin")
+            .header(auth::HEADER_TIMESTAMP_MS, now_ms.to_string())
+            .header(auth::HEADER_NONCE, "nonce-cross-ep")
+            .header(auth::HEADER_SIGNATURE, sig_for_accounts)
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(req_wrong_path).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Sign for GET /v1/ledger/invariants, replay as POST /v1/ledger/invariants (or another method) -> 401.
+        let sig_for_get = auth::sign_canonical_request(
+            &admin_sk,
+            "GET",
+            "/v1/accounts",
+            None,
+            b"",
+            now_ms,
+            "nonce-cross-method",
+        );
+        let req_wrong_method = Request::builder()
+            .method("POST")
+            .uri("/v1/accounts")
+            .header("content-type", "application/json")
+            .header(auth::HEADER_KEY_ID, "key-admin")
+            .header(auth::HEADER_TIMESTAMP_MS, now_ms.to_string())
+            .header(auth::HEADER_NONCE, "nonce-cross-method")
+            .header(auth::HEADER_SIGNATURE, sig_for_get)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req_wrong_method).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn authenticated_router_rejects_tampered_query_or_body() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, read_sk, trade_sk, _) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+        let now_ms = Utc::now().timestamp_millis();
+
+        // Tampered body -> 401 UNAUTHORIZED.
+        let signed_body = serde_json::json!({ "account_id": "u1", "asset": "SYN_BTC" })
+            .to_string()
+            .into_bytes();
+        let tampered_body = serde_json::json!({ "account_id": "u2", "asset": "SYN_BTC" })
+            .to_string()
+            .into_bytes();
+        let sig_body = auth::sign_canonical_request(
+            &trade_sk,
+            "POST",
+            "/v1/accounts",
+            None,
+            &signed_body,
+            now_ms,
+            "nonce-tamper-body",
+        );
+        let req_body = Request::builder()
+            .method("POST")
+            .uri("/v1/accounts")
+            .header("content-type", "application/json")
+            .header(auth::HEADER_KEY_ID, "key-trade")
+            .header(auth::HEADER_TIMESTAMP_MS, now_ms.to_string())
+            .header(auth::HEADER_NONCE, "nonce-tamper-body")
+            .header(auth::HEADER_SIGNATURE, sig_body)
+            .body(Body::from(tampered_body))
+            .unwrap();
+        let resp = app.clone().oneshot(req_body).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Tampered query -> 401 UNAUTHORIZED.
+        let sig_query = auth::sign_canonical_request(
+            &read_sk,
+            "GET",
+            "/v1/ledger/invariants",
+            Some("limit=10"),
+            b"",
+            now_ms,
+            "nonce-tamper-query",
+        );
+        let req_query = Request::builder()
+            .method("GET")
+            .uri("/v1/ledger/invariants?limit=999")
+            .header(auth::HEADER_KEY_ID, "key-read")
+            .header(auth::HEADER_TIMESTAMP_MS, now_ms.to_string())
+            .header(auth::HEADER_NONCE, "nonce-tamper-query")
+            .header(auth::HEADER_SIGNATURE, sig_query)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req_query).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn authenticated_router_rejects_expired_or_skewed_timestamp() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, read_sk, _, _) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+        let now_ms = Utc::now().timestamp_millis();
+
+        for bad_ts in [now_ms - 31_000, now_ms + 31_000] {
+            let req = signed_request(
+                "GET",
+                "/v1/ledger/invariants",
+                Vec::new(),
+                "key-read",
+                &read_sk,
+                bad_ts,
+                &format!("nonce-skew-{bad_ts}"),
+            );
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_router_rejects_duplicate_key_id_nonce_replay() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, read_sk, _, _) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+        let now_ms = Utc::now().timestamp_millis();
+
+        let req1 = signed_request(
+            "GET",
+            "/v1/ledger/invariants",
+            Vec::new(),
+            "key-read",
+            &read_sk,
+            now_ms,
+            "nonce-replay-01",
+        );
+        let resp1 = app.clone().oneshot(req1).await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+
+        // Exact same (key_id, nonce) sent a second time -> 401 UNAUTHORIZED.
+        let req2 = signed_request(
+            "GET",
+            "/v1/ledger/invariants",
+            Vec::new(),
+            "key-read",
+            &read_sk,
+            now_ms,
+            "nonce-replay-01",
+        );
+        let resp2 = app.oneshot(req2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn authenticated_router_rejects_insufficient_scope_with_403() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, read_sk, trade_sk, _) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+        let now_ms = Utc::now().timestamp_millis();
+
+        // Trade-only key calling /v1/withdrawals -> 403 FORBIDDEN.
+        let wd_body = serde_json::json!({
+            "idempotency_key": "wd-lock-1",
+            "correlation_id": "corr-wd-1",
+            "intent": WithdrawalIntent {
+                intent_id: "wd-001".to_string(),
+                account_id: "user_01".to_string(),
+                asset: "SYN_BTC".to_string(),
+                amount_atomic: 1000,
+                destination: "syn_cold_vault_01".to_string(),
+                nonce: 1,
+            }
+        })
+        .to_string()
+        .into_bytes();
+        let req_wd = signed_request(
+            "POST",
+            "/v1/withdrawals",
+            wd_body,
+            "key-trade",
+            &trade_sk,
+            now_ms,
+            "nonce-scope-wd",
+        );
+        let resp_wd = app.clone().oneshot(req_wd).await.unwrap();
+        assert_eq!(resp_wd.status(), StatusCode::FORBIDDEN);
+
+        // Read-only key calling /v1/accounts -> 403 FORBIDDEN.
+        let acct_body = serde_json::json!({ "account_id": "u1", "asset": "SYN_BTC" })
+            .to_string()
+            .into_bytes();
+        let req_acct = signed_request(
+            "POST",
+            "/v1/accounts",
+            acct_body,
+            "key-read",
+            &read_sk,
+            now_ms,
+            "nonce-scope-acct",
+        );
+        let resp_acct = app.oneshot(req_acct).await.unwrap();
+        assert_eq!(resp_acct.status(), StatusCode::FORBIDDEN);
     }
 }

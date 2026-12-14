@@ -1,7 +1,7 @@
 # GC-EXCHANGE Verification Evidence Report (`GCEX-001`)
 
-- **Generated At (UTC):** `2026-12-14T09:26:40.932565+00:00`
-- **Git Commit:** `745f58c`
+- **Generated At (UTC):** `2026-12-14T09:52:48.826657+00:00`
+- **Git Commit:** `077e92c`
 - **Deterministic Seed:** `20261214`
 - **Overall Status:** **PASS (ALL GREEN)**
 - **Stack Mode:** 100% Python-Free, Isolated Synthetic Rust Laboratory
@@ -44,3 +44,29 @@
 | Policy Velocity Cap Enforced (`H-004`) | `true` |
 | 1-to-1 FROST Authorization Binding Verified (`H-009`) | `true` |
 | Hash-Chained Audit Continuity (`H-010`) | `true` (108 events) |
+
+---
+
+## 4. Integer-Tick Matching Engine Invariants (`GCEX-04` / `H-006`)
+
+| Invariant | Result |
+| :--- | :--- |
+| Orders Processed / Fills Executed (Seed `20261214`) | `134` / `56` |
+| Total Fees Collected (Atomic Units) | `2650` |
+| Dust Leaked (Atomic Units) | `0` |
+| Price-Time Priority Holds | `true` |
+| Base & Quote Ledger Conservation Holds | `true` |
+| Overall Status | `PASS` |
+
+---
+
+## 5. Synthetic Chain Reorg & Deposit Finality (`GCEX-07` / `H-008`)
+
+| Invariant | Result |
+| :--- | :--- |
+| Blocks / Reorgs Simulated (Seed `20261214`) | `22` / `2` |
+| Deposits Finalized / Quarantined on Reorg | `12` / `4` |
+| Duplicate Credits Prevented | `2` |
+| Ledger Conservation Holds | `true` |
+| Hash-Chained Audit Continuity | `true` |
+| Overall Status | `PASS` |

@@ -1,8 +1,8 @@
 {
   "programme": "GC-EXCHANGE",
   "sprint_id": "GCEX-001",
-  "generated_at": "2026-12-14T09:26:40.932565Z",
-  "git_commit": "745f58c",
+  "generated_at": "2026-12-14T09:52:48.826657Z",
+  "git_commit": "077e92c",
   "seed": 20261214,
   "all_checks_green": true,
   "wycheproof_ed25519": {
@@ -49,5 +49,24 @@
     "frost_authorization_binding_verified": true,
     "audit_chain_valid": true,
     "audit_events_recorded": 108
+  },
+  "matching_engine_suite": {
+    "seed": 20261214,
+    "orders_processed": 134,
+    "fills_executed": 56,
+    "total_fees_atomic": 2650,
+    "dust_leaked_atomic": 0,
+    "price_time_priority_holds": true,
+    "conservation_holds": true
+  },
+  "chain_finality_suite": {
+    "seed": 20261214,
+    "blocks_simulated": 22,
+    "reorgs_simulated": 2,
+    "deposits_finalized": 12,
+    "deposits_quarantined_or_reversed": 4,
+    "duplicate_credits_prevented": 2,
+    "ledger_conservation_holds": true,
+    "audit_chain_valid": true
   }
 }

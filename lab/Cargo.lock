@@ -250,6 +250,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "chain-finality"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "ledger",
+ "proptest",
+ "rand 0.8.8",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -622,9 +639,11 @@ dependencies = [
 name = "evidence-reporter"
 version = "0.1.0"
 dependencies = [
+ "chain-finality",
  "chrono",
  "crypto-harness",
  "invariant-checker",
+ "matching-engine",
  "serde",
  "serde_json",
 ]
@@ -636,11 +655,14 @@ dependencies = [
  "axum",
  "chrono",
  "crypto-harness",
+ "ed25519-dalek",
  "hex",
  "ledger",
  "serde",
  "serde_json",
+ "sha2",
  "signing-policy",
+ "thiserror",
  "tokio",
  "tower",
  "uuid",
@@ -1332,6 +1354,21 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "matching-engine"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ledger",
+ "proptest",
+ "rand 0.8.8",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
 
 [[package]]
 name = "matchit"
