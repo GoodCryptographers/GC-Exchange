@@ -1,0 +1,38 @@
+# GC Exchange Laboratory v0.1 — Isolated Local Infrastructure
+# STRICT SAFETY: Localhost-only (127.0.0.1), 100% synthetic credentials, zero external network bindings.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: gcex-lab-postgres
+    environment:
+      POSTGRES_USER: gcex_synthetic
+      POSTGRES_PASSWORD: gcex_synthetic_only_password
+      POSTGRES_DB: gcex_lab
+    ports:
+      - "127.0.0.1:54329:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gcex_synthetic -d gcex_lab"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - gcex_isolated
+
+  redis:
+    image: redis:7-alpine
+    container_name: gcex-lab-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:63799:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - gcex_isolated
+
+networks:
+  gcex_isolated:
+    driver: bridge

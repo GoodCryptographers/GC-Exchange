@@ -1,0 +1,21 @@
+[package]
+name = "crypto-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ed25519-dalek.workspace = true
+frost-ed25519.workspace = true
+hex.workspace = true
+k256.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+wycheproof.workspace = true
+zeroize.workspace = true

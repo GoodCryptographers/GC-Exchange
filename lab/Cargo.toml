@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/crypto-harness",
+    "crates/signing-policy",
+    "crates/ledger",
+    "crates/exchange-api",
+    "crates/invariant-checker",
+    "crates/evidence-reporter",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["deeptechteach-eng <deeptechteach-eng@users.noreply.github.com>"]
+repository = "https://github.com/GoodCryptographers/GC-Exchange"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+frost-ed25519 = "2.1"
+hex = "0.4"
+k256 = { version = "0.13", features = ["ecdsa"] }
+proptest = "1.6"
+rand = "0.8"
+rand_chacha = "0.3"
+redis = { version = "0.27", features = ["tokio-comp"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "chrono", "uuid", "migrate"] }
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+wycheproof = "0.6"
+zeroize = { version = "1.8", features = ["derive"] }

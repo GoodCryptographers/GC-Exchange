@@ -1,0 +1,53 @@
+{
+  "programme": "GC-EXCHANGE",
+  "sprint_id": "GCEX-001",
+  "generated_at": "2026-12-14T09:16:47.053693Z",
+  "git_commit": "57381f3",
+  "seed": 20261214,
+  "all_checks_green": true,
+  "wycheproof_ed25519": {
+    "suite_name": "wycheproof-ed25519-strict",
+    "total_vectors": 150,
+    "valid_passed": 88,
+    "invalid_rejected": 62,
+    "acceptable_passed": 0,
+    "acceptable_rejected": 0,
+    "failures": []
+  },
+  "wycheproof_ecdsa_secp256k1": {
+    "suite_name": "wycheproof-ecdsa-secp256k1-sha256",
+    "total_vectors": 463,
+    "valid_passed": 164,
+    "invalid_rejected": 299,
+    "acceptable_passed": 0,
+    "acceptable_rejected": 0,
+    "failures": []
+  },
+  "frost_security_suite": {
+    "threshold": "2-of-3",
+    "dkg_succeeded": true,
+    "threshold_sign_verified": true,
+    "nonce_reuse_rejected": true,
+    "commitment_tampering_rejected": true,
+    "corrupted_share_rejected": true,
+    "sub_threshold_rejected": true
+  },
+  "invariant_simulation": {
+    "seed": 20261214,
+    "operations_executed": 200,
+    "ledger_report": {
+      "account_count": 6,
+      "entry_count": 108,
+      "total_balance_sum": 0,
+      "total_postings_sum": 0,
+      "negative_user_accounts": [],
+      "conservation_holds": true,
+      "non_negativity_holds": true
+    },
+    "idempotency_verified": true,
+    "velocity_cap_enforced": true,
+    "frost_authorization_binding_verified": true,
+    "audit_chain_valid": true,
+    "audit_events_recorded": 108
+  }
+}
