@@ -1,8 +1,8 @@
 {
   "programme": "GC-EXCHANGE",
   "sprint_id": "GCEX-001",
-  "generated_at": "2026-12-15T10:06:56.753218Z",
-  "git_commit": "0a972b9",
+  "generated_at": "2026-12-15T10:33:31.989355Z",
+  "git_commit": "a895c2f",
   "seed": 20261214,
   "all_checks_green": true,
   "wycheproof_ed25519": {

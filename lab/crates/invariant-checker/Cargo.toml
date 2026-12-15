@@ -20,4 +20,10 @@ serde.workspace = true
 signing-policy = { path = "../signing-policy" }
 
 [dev-dependencies]
+axum.workspace = true
+ed25519-dalek.workspace = true
+exchange-api = { path = "../exchange-api" }
+frost-ed25519.workspace = true
+frost-secp256k1.workspace = true
+matching-engine = { path = "../matching-engine" }
 tokio.workspace = true

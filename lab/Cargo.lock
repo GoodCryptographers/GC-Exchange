@@ -1217,10 +1217,16 @@ dependencies = [
 name = "invariant-checker"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "crypto-harness",
+ "ed25519-dalek",
+ "exchange-api",
+ "frost-ed25519",
+ "frost-secp256k1",
  "hex",
  "ledger",
+ "matching-engine",
  "proptest",
  "rand 0.8.8",
  "rand_chacha",

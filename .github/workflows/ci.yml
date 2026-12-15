@@ -68,3 +68,22 @@ jobs:
           cmake -S cryptography/c-openssl-harness -B cryptography/c-openssl-harness/build
           cmake --build cryptography/c-openssl-harness/build
           ctest --test-dir cryptography/c-openssl-harness/build --output-on-failure
+
+  java-orderbook-target:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build and test Java 17 order-book target
+        working-directory: trading/java-orderbook-target
+        run: |
+          mkdir -p out
+          javac -Xlint:all -Werror -d out src/main/java/org/goodcryptographers/gcex/*.java src/test/java/org/goodcryptographers/gcex/*.java
+          java -ea -cp out org.goodcryptographers.gcex.OrderBookTest
