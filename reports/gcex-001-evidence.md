@@ -1,7 +1,7 @@
 # GC-EXCHANGE Verification Evidence Report (`GCEX-001`)
 
-- **Generated At (UTC):** `2026-12-15T11:20:35.464320+00:00`
-- **Git Commit:** `f1e37c7`
+- **Generated At (UTC):** `2026-12-15T11:43:40.751320+00:00`
+- **Git Commit:** `c3d3ad3`
 - **Deterministic Seed:** `20261214`
 - **Overall Status:** **PASS (ALL GREEN)**
 - **Stack Mode:** 100% Python-Free, Isolated Synthetic Rust Laboratory
@@ -69,4 +69,18 @@
 | Duplicate Credits Prevented | `2` |
 | Ledger Conservation Holds | `true` |
 | Hash-Chained Audit Continuity | `true` |
+| Overall Status | `PASS` |
+
+---
+
+## 6. Key Lifecycle, Rotation & HSM Boundary Invariants (`GCEX-08`)
+
+| Invariant | Result |
+| :--- | :--- |
+| Epochs Rotated (Seed `20261214`) | `2` |
+| Dual-Validity Window Verification | `true` |
+| Expired / Retired Epoch Rejected | `true` |
+| Immediately Revoked Epoch Rejected | `true` |
+| Active-Only Signing Enforced | `true` |
+| FROST 2-of-3 Epoch Rollover Verified | `true` |
 | Overall Status | `PASS` |

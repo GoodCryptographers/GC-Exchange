@@ -644,6 +644,7 @@ dependencies = [
  "chrono",
  "crypto-harness",
  "invariant-checker",
+ "key-lifecycle",
  "matching-engine",
  "serde",
  "serde_json",
@@ -1282,6 +1283,23 @@ dependencies = [
  "once_cell",
  "sha2",
  "signature",
+]
+
+[[package]]
+name = "key-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crypto-harness",
+ "ed25519-dalek",
+ "hex",
+ "rand 0.8.8",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]

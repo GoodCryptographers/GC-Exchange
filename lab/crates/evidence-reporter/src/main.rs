@@ -15,6 +15,7 @@ use crypto_harness::{
     run_frost_security_suite, run_wycheproof_ecdsa_secp256k1, run_wycheproof_ed25519,
 };
 use invariant_checker::{InvariantSuiteSummary, run_deterministic_invariant_simulation};
+use key_lifecycle::{KeyLifecycleSummary, run_key_lifecycle_suite};
 use matching_engine::{MatchingEngineSummary, run_matching_invariant_suite};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,7 @@ struct EvidenceBundle {
     invariant_simulation: InvariantSuiteSummary,
     matching_engine_suite: MatchingEngineSummary,
     chain_finality_suite: ChainFinalitySummary,
+    key_lifecycle_suite: KeyLifecycleSummary,
 }
 
 fn current_git_sha() -> String {
@@ -120,6 +122,20 @@ fn render_markdown(b: &EvidenceBundle) -> String {
 | Ledger Conservation Holds | `{cf_cons}` |
 | Hash-Chained Audit Continuity | `{cf_audit}` |
 | Overall Status | `{cf_st}` |
+
+---
+
+## 6. Key Lifecycle, Rotation & HSM Boundary Invariants (`GCEX-08`)
+
+| Invariant | Result |
+| :--- | :--- |
+| Epochs Rotated (Seed `{seed}`) | `{kl_rot}` |
+| Dual-Validity Window Verification | `{kl_dual}` |
+| Expired / Retired Epoch Rejected | `{kl_ret}` |
+| Immediately Revoked Epoch Rejected | `{kl_rev}` |
+| Active-Only Signing Enforced | `{kl_act}` |
+| FROST 2-of-3 Epoch Rollover Verified | `{kl_frost}` |
+| Overall Status | `{kl_st}` |
 "#,
         sprint = b.sprint_id,
         ts = b.generated_at.to_rfc3339(),
@@ -183,6 +199,13 @@ fn render_markdown(b: &EvidenceBundle) -> String {
         cf_cons = b.chain_finality_suite.ledger_conservation_holds,
         cf_audit = b.chain_finality_suite.audit_chain_valid,
         cf_st = if b.chain_finality_suite.is_green() { "PASS" } else { "FAIL" },
+        kl_rot = b.key_lifecycle_suite.epochs_rotated,
+        kl_dual = b.key_lifecycle_suite.dual_window_verify_passed,
+        kl_ret = b.key_lifecycle_suite.retired_epoch_rejected,
+        kl_rev = b.key_lifecycle_suite.revoked_key_rejected,
+        kl_act = b.key_lifecycle_suite.active_only_signing_enforced,
+        kl_frost = b.key_lifecycle_suite.frost_epoch_rollover_verified,
+        kl_st = if b.key_lifecycle_suite.is_green() { "PASS" } else { "FAIL" },
     )
 }
 
@@ -213,6 +236,7 @@ fn main() {
     let invariant_simulation = run_deterministic_invariant_simulation(seed, 200);
     let matching_engine_suite = run_matching_invariant_suite(seed);
     let chain_finality_suite = run_reorg_finality_suite(seed);
+    let key_lifecycle_suite = run_key_lifecycle_suite(seed);
 
     let all_checks_green = wycheproof_ed25519.is_green()
         && wycheproof_ecdsa_secp256k1.is_green()
@@ -220,7 +244,8 @@ fn main() {
         && frost_secp256k1_security_suite.is_green()
         && invariant_simulation.is_green()
         && matching_engine_suite.is_green()
-        && chain_finality_suite.is_green();
+        && chain_finality_suite.is_green()
+        && key_lifecycle_suite.is_green();
 
     let bundle = EvidenceBundle {
         programme: "GC-EXCHANGE".to_string(),
@@ -236,6 +261,7 @@ fn main() {
         invariant_simulation,
         matching_engine_suite,
         chain_finality_suite,
+        key_lifecycle_suite,
     };
 
     fs::create_dir_all(&output_dir).expect("failed to create output directory");

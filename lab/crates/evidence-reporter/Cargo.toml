@@ -13,6 +13,7 @@ chain-finality = { path = "../chain-finality" }
 chrono.workspace = true
 crypto-harness = { path = "../crypto-harness" }
 invariant-checker = { path = "../invariant-checker" }
+key-lifecycle = { path = "../key-lifecycle" }
 matching-engine = { path = "../matching-engine" }
 serde.workspace = true
 serde_json.workspace = true

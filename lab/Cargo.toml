@@ -9,6 +9,7 @@ members = [
     "crates/evidence-reporter",
     "crates/matching-engine",
     "crates/chain-finality",
+    "crates/key-lifecycle",
 ]
 
 [workspace.package]
