@@ -7,6 +7,8 @@
 //! - Strict state-machine transitions (`Pending -> Approved -> Signed -> BroadcastSimulated`
 //!   or `Rejected`) with replay protection and cryptographic FROST binding.
 
+#![allow(unexpected_cfgs)]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
@@ -295,6 +297,10 @@ impl SigningPolicyEngine {
         self.signed_digests.values()
     }
 }
+
+#[allow(unexpected_cfgs)]
+#[cfg(kani)]
+mod kani_proofs;
 
 #[cfg(test)]
 mod tests {

@@ -87,3 +87,25 @@ jobs:
           mkdir -p out
           javac -Xlint:all -Werror -d out src/main/java/org/goodcryptographers/gcex/*.java src/test/java/org/goodcryptographers/gcex/*.java
           java -ea -cp out org.goodcryptographers.gcex.OrderBookTest
+
+  three-way-differential:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Fetch Rust workspace dependencies for offline diff runner
+        working-directory: lab
+        run: cargo fetch
+
+      - name: Verify 3-way Rust / C++17 / Java 17 matching-engine parity
+        run: bash tools/diff-orderbook/verify_3way_diff.sh

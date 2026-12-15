@@ -5,6 +5,8 @@
 //! - `PostgresLedger` (`sqlx`) with deterministic `ORDER BY account_id FOR UPDATE` row locking.
 //! - `InMemoryAuditBus` and `RedisAuditBus` (`redis-rs` Streams) with SHA-256 hash-chaining.
 
+#![allow(unexpected_cfgs)]
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -714,6 +716,10 @@ impl RedisAuditBus {
         })
     }
 }
+
+#[allow(unexpected_cfgs)]
+#[cfg(kani)]
+mod kani_proofs;
 
 #[cfg(test)]
 mod tests {

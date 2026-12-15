@@ -67,10 +67,13 @@ GC-Exchange/
 - [docs/DAYS_91_180_ROADMAP.md](docs/DAYS_91_180_ROADMAP.md) — Phase 5–7 continuation roadmap (14 Mar – 11 Jun 2027).
 - [docs/SPRINT_GCEX_001.md](docs/SPRINT_GCEX_001.md) — Initial `GCEX-001` vertical-slice sprint plan.
 - [publications/GCEX-PAPER-001-Synthetic-Exchange-Custody-Invariants.md](publications/GCEX-PAPER-001-Synthetic-Exchange-Custody-Invariants.md) — Flagship research paper on end-to-end custody and threshold-signing invariants.
+- [publications/GCEX-PAPER-002-Cross-Language-Differential-And-Formal-Verification.md](publications/GCEX-PAPER-002-Cross-Language-Differential-And-Formal-Verification.md) — Second flagship paper on 3-way differential verification, fuzzing/chaos, TLA+, and Kani proofs.
+- [tools/diff-orderbook/README.md](tools/diff-orderbook/README.md) — 3-way Rust ↔ C++17 ↔ Java 17 matching-engine differential harness (`H-006`).
 - [trading/cpp-matching-engine/README.md](trading/cpp-matching-engine/README.md) — C++17 ASan/UBSan integer-tick matching-engine target (`H-006`).
 - [trading/java-orderbook-target/README.md](trading/java-orderbook-target/README.md) — Java 17 integer-tick order-book target (`H-006` 3-way Rust ↔ C++17 ↔ Java 17 parity).
 - [cryptography/c-openssl-harness/README.md](cryptography/c-openssl-harness/README.md) — C11 OpenSSL 3 differential crypto harness (`H-001`, `H-009`, `GCEX-08`).
 - [docs/formal/README.md](docs/formal/README.md) — TLA+ formal specifications for FROST nonces (`H-002`/`H-003`) and shallow-reorg deposit finality (`H-008`).
+- [reports/GCEX-AUDIT-001-Open-Source-Crypto-Differential.md](reports/GCEX-AUDIT-001-Open-Source-Crypto-Differential.md) — Phase 7 sanitized open-source cryptographic differential audit.
 - [reports/VULNERABILITY_REPORT_TEMPLATE.md](reports/VULNERABILITY_REPORT_TEMPLATE.md) — Standardized template for authorized vulnerability disclosures.
 - [docs/GC-EXCHANGE-Programme.docx](docs/GC-EXCHANGE-Programme.docx) — Polished programme reference document.
 

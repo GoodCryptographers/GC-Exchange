@@ -35,3 +35,10 @@ target_compile_options(test_order_book PRIVATE ${GCEX_COMPILE_OPTIONS})
 target_link_options(test_order_book PRIVATE ${GCEX_LINK_OPTIONS})
 
 add_test(NAME test_order_book COMMAND test_order_book)
+
+add_executable(cpp_diff_runner
+    src/diff_runner.cpp
+)
+target_link_libraries(cpp_diff_runner PRIVATE gcex_matching_engine)
+target_compile_options(cpp_diff_runner PRIVATE ${GCEX_COMPILE_OPTIONS})
+target_link_options(cpp_diff_runner PRIVATE ${GCEX_LINK_OPTIONS})
