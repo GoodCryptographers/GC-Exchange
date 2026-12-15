@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 ed25519-dalek.workspace = true
 frost-ed25519.workspace = true
+frost-secp256k1.workspace = true
 hex.workspace = true
 k256.workspace = true
 rand.workspace = true

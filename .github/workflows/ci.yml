@@ -39,3 +39,32 @@ jobs:
       - name: Run evidence reporter
         working-directory: lab
         run: cargo run -p evidence-reporter -- --output-dir ../reports --seed 20261214
+
+  cpp-matching-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and test C++17 ASan/UBSan matching engine
+        run: |
+          cmake -S trading/cpp-matching-engine -B trading/cpp-matching-engine/build
+          cmake --build trading/cpp-matching-engine/build
+          ctest --test-dir trading/cpp-matching-engine/build --output-on-failure
+
+  c-openssl-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL development headers and CMake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev cmake
+
+      - name: Build and test C11 OpenSSL differential harness
+        run: |
+          cmake -S cryptography/c-openssl-harness -B cryptography/c-openssl-harness/build
+          cmake --build cryptography/c-openssl-harness/build
+          ctest --test-dir cryptography/c-openssl-harness/build --output-on-failure

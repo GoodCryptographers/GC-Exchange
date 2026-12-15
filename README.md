@@ -61,9 +61,14 @@ GC-Exchange/
 - [GOVERNANCE.md](GOVERNANCE.md) — Programme governance, research lifecycle, and publication ethics.
 - [SECURITY.md](SECURITY.md) — Safe-harbor research policy, disclosure rules, and secret-handling controls.
 - [research/TAXONOMY_AND_BACKLOG.md](research/TAXONOMY_AND_BACKLOG.md) — 10-domain taxonomy, public research candidates, and initial hypothesis backlog.
+- [research/THREAT_MODELS.md](research/THREAT_MODELS.md) — Phase 1 threat models (`GCEX-01`, `GCEX-02`, `GCEX-03`, `GCEX-05`) and invariant traceability matrix.
 - [docs/LABORATORY_SPEC.md](docs/LABORATORY_SPEC.md) — Detailed isolated Python-free Rust/C++/Java laboratory specification.
 - [docs/90_DAY_ROADMAP.md](docs/90_DAY_ROADMAP.md) — 90-day execution roadmap (14 Dec 2026 – 13 Mar 2027).
+- [docs/DAYS_91_180_ROADMAP.md](docs/DAYS_91_180_ROADMAP.md) — Phase 5–7 continuation roadmap (14 Mar – 11 Jun 2027).
 - [docs/SPRINT_GCEX_001.md](docs/SPRINT_GCEX_001.md) — Initial `GCEX-001` vertical-slice sprint plan.
+- [publications/GCEX-PAPER-001-Synthetic-Exchange-Custody-Invariants.md](publications/GCEX-PAPER-001-Synthetic-Exchange-Custody-Invariants.md) — Flagship research paper on end-to-end custody and threshold-signing invariants.
+- [trading/cpp-matching-engine/README.md](trading/cpp-matching-engine/README.md) — C++17 ASan/UBSan integer-tick matching-engine target (`H-006`).
+- [cryptography/c-openssl-harness/README.md](cryptography/c-openssl-harness/README.md) — C11 OpenSSL 3 differential crypto harness (`H-001`, `H-009`, `GCEX-08`).
 - [reports/VULNERABILITY_REPORT_TEMPLATE.md](reports/VULNERABILITY_REPORT_TEMPLATE.md) — Standardized template for authorized vulnerability disclosures.
 - [docs/GC-EXCHANGE-Programme.docx](docs/GC-EXCHANGE-Programme.docx) — Polished programme reference document.
 

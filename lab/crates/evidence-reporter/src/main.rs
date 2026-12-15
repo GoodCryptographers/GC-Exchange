@@ -11,8 +11,8 @@ use std::process::Command;
 use chain_finality::{ChainFinalitySummary, run_reorg_finality_suite};
 use chrono::{DateTime, Utc};
 use crypto_harness::{
-    FrostRunSummary, WycheproofSuiteSummary, run_frost_security_suite,
-    run_wycheproof_ecdsa_secp256k1, run_wycheproof_ed25519,
+    FrostRunSummary, WycheproofSuiteSummary, run_frost_secp256k1_security_suite,
+    run_frost_security_suite, run_wycheproof_ecdsa_secp256k1, run_wycheproof_ed25519,
 };
 use invariant_checker::{InvariantSuiteSummary, run_deterministic_invariant_simulation};
 use matching_engine::{MatchingEngineSummary, run_matching_invariant_suite};
@@ -29,6 +29,7 @@ struct EvidenceBundle {
     wycheproof_ed25519: WycheproofSuiteSummary,
     wycheproof_ecdsa_secp256k1: WycheproofSuiteSummary,
     frost_security_suite: FrostRunSummary,
+    frost_secp256k1_security_suite: FrostRunSummary,
     invariant_simulation: InvariantSuiteSummary,
     matching_engine_suite: MatchingEngineSummary,
     chain_finality_suite: ChainFinalitySummary,
@@ -68,15 +69,15 @@ fn render_markdown(b: &EvidenceBundle) -> String {
 
 ## 2. FROST Threshold-Signing Security Suite (`GCEX-02` / `H-002`, `H-003`)
 
-| Check | Result |
-| :--- | :--- |
-| Threshold Configuration | `{threshold}` |
-| Synthetic DKG | `{dkg}` |
-| Threshold Signing & Verification | `{sign}` |
-| Nonce Reuse Rejected (Consume-on-Sign) | `{nonce}` |
-| Commitment Tampering / Substitution Rejected | `{comm}` |
-| Corrupted Partial Share Rejected (Identifiable Abort) | `{corrupt}` |
-| Sub-Threshold (`< t`) Signing Rejected | `{sub}` |
+| Check | `2-of-3` (Ed25519) | `2-of-3` (secp256k1) |
+| :--- | :--- | :--- |
+| Threshold Configuration | `{threshold}` | `{s_threshold}` |
+| Synthetic DKG | `{dkg}` | `{s_dkg}` |
+| Threshold Signing & Verification | `{sign}` | `{s_sign}` |
+| Nonce Reuse Rejected (Consume-on-Sign) | `{nonce}` | `{s_nonce}` |
+| Commitment Tampering / Substitution Rejected | `{comm}` | `{s_comm}` |
+| Corrupted Partial Share Rejected (Identifiable Abort) | `{corrupt}` | `{s_corrupt}` |
+| Sub-Threshold (`< t`) Signing Rejected | `{sub}` | `{s_sub}` |
 
 ---
 
@@ -148,6 +149,13 @@ fn render_markdown(b: &EvidenceBundle) -> String {
         comm = b.frost_security_suite.commitment_tampering_rejected,
         corrupt = b.frost_security_suite.corrupted_share_rejected,
         sub = b.frost_security_suite.sub_threshold_rejected,
+        s_threshold = b.frost_secp256k1_security_suite.threshold,
+        s_dkg = b.frost_secp256k1_security_suite.dkg_succeeded,
+        s_sign = b.frost_secp256k1_security_suite.threshold_sign_verified,
+        s_nonce = b.frost_secp256k1_security_suite.nonce_reuse_rejected,
+        s_comm = b.frost_secp256k1_security_suite.commitment_tampering_rejected,
+        s_corrupt = b.frost_secp256k1_security_suite.corrupted_share_rejected,
+        s_sub = b.frost_secp256k1_security_suite.sub_threshold_rejected,
         ops = b.invariant_simulation.operations_executed,
         entries = b.invariant_simulation.ledger_report.entry_count,
         accts = b.invariant_simulation.ledger_report.account_count,
@@ -201,6 +209,7 @@ fn main() {
     let wycheproof_ed25519 = run_wycheproof_ed25519();
     let wycheproof_ecdsa_secp256k1 = run_wycheproof_ecdsa_secp256k1();
     let frost_security_suite = run_frost_security_suite(seed);
+    let frost_secp256k1_security_suite = run_frost_secp256k1_security_suite(seed);
     let invariant_simulation = run_deterministic_invariant_simulation(seed, 200);
     let matching_engine_suite = run_matching_invariant_suite(seed);
     let chain_finality_suite = run_reorg_finality_suite(seed);
@@ -208,6 +217,7 @@ fn main() {
     let all_checks_green = wycheproof_ed25519.is_green()
         && wycheproof_ecdsa_secp256k1.is_green()
         && frost_security_suite.is_green()
+        && frost_secp256k1_security_suite.is_green()
         && invariant_simulation.is_green()
         && matching_engine_suite.is_green()
         && chain_finality_suite.is_green();
@@ -222,6 +232,7 @@ fn main() {
         wycheproof_ed25519,
         wycheproof_ecdsa_secp256k1,
         frost_security_suite,
+        frost_secp256k1_security_suite,
         invariant_simulation,
         matching_engine_suite,
         chain_finality_suite,

@@ -1,7 +1,7 @@
 # GC-EXCHANGE Verification Evidence Report (`GCEX-001`)
 
-- **Generated At (UTC):** `2026-12-14T09:52:48.826657+00:00`
-- **Git Commit:** `077e92c`
+- **Generated At (UTC):** `2026-12-15T10:06:56.753218+00:00`
+- **Git Commit:** `0a972b9`
 - **Deterministic Seed:** `20261214`
 - **Overall Status:** **PASS (ALL GREEN)**
 - **Stack Mode:** 100% Python-Free, Isolated Synthetic Rust Laboratory
@@ -19,15 +19,15 @@
 
 ## 2. FROST Threshold-Signing Security Suite (`GCEX-02` / `H-002`, `H-003`)
 
-| Check | Result |
-| :--- | :--- |
-| Threshold Configuration | `2-of-3` |
-| Synthetic DKG | `true` |
-| Threshold Signing & Verification | `true` |
-| Nonce Reuse Rejected (Consume-on-Sign) | `true` |
-| Commitment Tampering / Substitution Rejected | `true` |
-| Corrupted Partial Share Rejected (Identifiable Abort) | `true` |
-| Sub-Threshold (`< t`) Signing Rejected | `true` |
+| Check | `2-of-3` (Ed25519) | `2-of-3` (secp256k1) |
+| :--- | :--- | :--- |
+| Threshold Configuration | `2-of-3` | `2-of-3 (secp256k1)` |
+| Synthetic DKG | `true` | `true` |
+| Threshold Signing & Verification | `true` | `true` |
+| Nonce Reuse Rejected (Consume-on-Sign) | `true` | `true` |
+| Commitment Tampering / Substitution Rejected | `true` | `true` |
+| Corrupted Partial Share Rejected (Identifiable Abort) | `true` | `true` |
+| Sub-Threshold (`< t`) Signing Rejected | `true` | `true` |
 
 ---
 

@@ -409,6 +409,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "frost-ed25519",
+ "frost-secp256k1",
  "hex",
  "k256",
  "rand 0.8.8",
@@ -775,6 +776,20 @@ dependencies = [
  "frost-core",
  "hex",
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "frost-secp256k1"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f6974379aee791f2f9e0db47c37d9e4c77ea8a8233e488ae8949ce4c6864e96"
+dependencies = [
+ "document-features",
+ "frost-core",
+ "frost-rerandomized",
+ "k256",
+ "rand_core 0.6.4",
+ "sha2",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 {
   "programme": "GC-EXCHANGE",
   "sprint_id": "GCEX-001",
-  "generated_at": "2026-12-14T09:52:48.826657Z",
-  "git_commit": "077e92c",
+  "generated_at": "2026-12-15T10:06:56.753218Z",
+  "git_commit": "0a972b9",
   "seed": 20261214,
   "all_checks_green": true,
   "wycheproof_ed25519": {
@@ -25,6 +25,15 @@
   },
   "frost_security_suite": {
     "threshold": "2-of-3",
+    "dkg_succeeded": true,
+    "threshold_sign_verified": true,
+    "nonce_reuse_rejected": true,
+    "commitment_tampering_rejected": true,
+    "corrupted_share_rejected": true,
+    "sub_threshold_rejected": true
+  },
+  "frost_secp256k1_security_suite": {
+    "threshold": "2-of-3 (secp256k1)",
     "dkg_succeeded": true,
     "threshold_sign_verified": true,
     "nonce_reuse_rejected": true,
