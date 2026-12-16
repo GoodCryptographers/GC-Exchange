@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use axum::{
@@ -16,6 +17,7 @@ use zeroize::Zeroizing;
 const TESTNET_BASE_URL: &str = "https://testnet.binance.vision";
 const API_KEY_SERVICE: &str = "gcex-binance-testnet-api-key";
 const API_SECRET_SERVICE: &str = "gcex-binance-testnet-api-secret";
+#[cfg(target_os = "macos")]
 const KEYCHAIN_ACCOUNT: &str = "gcex";
 
 type HmacSha256 = Hmac<Sha256>;
