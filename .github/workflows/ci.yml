@@ -134,3 +134,33 @@ jobs:
 
       - name: Verify 3-way Rust / C++17 / Java 17 matching-engine parity
         run: bash tools/diff-orderbook/verify_3way_diff.sh
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install OpenSSL development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Compile and run C++17 matching engine ASan/UBSan fuzz smoke driver
+        run: |
+          g++ -std=c++17 -O1 -g -fno-omit-frame-pointer -Itrading/cpp-matching-engine/include -Wall -Wextra -Werror -fsanitize=address,undefined trading/cpp-matching-engine/src/order_book.cpp trading/cpp-matching-engine/fuzz/fuzz_order_book.cpp trading/cpp-matching-engine/fuzz/fuzz_smoke_driver.cpp -o /tmp/fuzz_order_book_smoke
+          /tmp/fuzz_order_book_smoke
+
+      - name: Compile and run C11 OpenSSL ASan/UBSan fuzz smoke driver
+        run: |
+          gcc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=address,undefined cryptography/c-openssl-harness/fuzz/fuzz_openssl_der.c cryptography/c-openssl-harness/fuzz/fuzz_smoke_driver.c -lcrypto -o /tmp/fuzz_openssl_der_smoke
+          /tmp/fuzz_openssl_der_smoke
+
+      - name: Verify TLA+ formal specification pairs and invariants
+        run: |
+          for spec in FrostNonceStateMachine ChainFinalityReorg; do
+            test -s "docs/formal/${spec}.tla"
+            test -s "docs/formal/${spec}.cfg"
+            grep -q '^INVARIANT' "docs/formal/${spec}.cfg"
+            awk '/^INVARIANT/{found=1; next} found && /^[[:space:]]+[A-Za-z0-9_]+/{inv=1} END{exit !(found && inv)}' "docs/formal/${spec}.cfg"
+          done
