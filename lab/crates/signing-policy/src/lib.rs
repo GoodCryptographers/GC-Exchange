@@ -25,7 +25,7 @@ pub struct WithdrawalIntent {
     pub intent_id: String,
     pub account_id: String,
     pub asset: String,
-    pub amount_atomic: i128,
+    pub amount_atomic: i64,
     pub destination: String,
     pub nonce: u64,
 }
@@ -82,7 +82,7 @@ pub struct PolicyConfig {
     pub allowed_destinations: BTreeSet<String>,
     pub authorized_approvers: BTreeSet<String>,
     pub min_approvals: usize,
-    pub velocity_cap_atomic: i128,
+    pub velocity_cap_atomic: i64,
     pub velocity_window_secs: i64,
 }
 
@@ -102,13 +102,14 @@ pub struct PolicyRecord {
     pub status: IntentStatus,
     pub approvers: BTreeSet<String>,
     pub created_at: DateTime<Utc>,
+    pub escrow_entry_id: Option<String>,
     pub receipt: Option<SignedWithdrawalReceipt>,
 }
 
 #[derive(Debug, Error)]
 pub enum PolicyError {
     #[error("amount must be strictly positive, got {0}")]
-    NonPositiveAmount(i128),
+    NonPositiveAmount(i64),
 
     #[error("destination '{0}' is not on the synthetic allowlist")]
     DestinationNotAllowed(String),
@@ -117,7 +118,7 @@ pub enum PolicyError {
     ReplayDetected(String),
 
     #[error("velocity cap exceeded: requested {requested}, remaining window capacity {remaining}")]
-    VelocityCapExceeded { requested: i128, remaining: i128 },
+    VelocityCapExceeded { requested: i64, remaining: i64 },
 
     #[error("unknown intent '{0}'")]
     IntentNotFound(String),
@@ -143,7 +144,7 @@ pub struct SigningPolicyEngine {
     config: PolicyConfig,
     records: BTreeMap<String, PolicyRecord>,
     used_account_nonces: HashSet<(String, u64)>,
-    velocity_log: Vec<(DateTime<Utc>, i128)>,
+    velocity_log: Vec<(String, DateTime<Utc>, i64)>,
     signed_digests: HashMap<String, SignedWithdrawalReceipt>,
 }
 
@@ -181,8 +182,10 @@ impl SigningPolicyEngine {
 
         // Prune expired velocity entries and check atomic window capacity.
         let cutoff = now - Duration::seconds(self.config.velocity_window_secs);
-        self.velocity_log.retain(|(ts, _)| *ts >= cutoff);
-        let used: i128 = self.velocity_log.iter().map(|(_, amt)| *amt).sum();
+        self.velocity_log.retain(|(_, ts, _)| *ts >= cutoff);
+        let used: i64 = self.velocity_log.iter().try_fold(0i64, |total, (_, _, amount)| {
+            total.checked_add(*amount)
+        }).unwrap_or(i64::MAX);
         let remaining = self.config.velocity_cap_atomic.saturating_sub(used);
         if intent.amount_atomic > remaining {
             return Err(PolicyError::VelocityCapExceeded {
@@ -192,22 +195,56 @@ impl SigningPolicyEngine {
         }
 
         // Reserve velocity quota atomically on acceptance.
-        self.velocity_log.push((now, intent.amount_atomic));
+        let id = intent.intent_id.clone();
+        self.velocity_log
+            .push((id.clone(), now, intent.amount_atomic));
         self.used_account_nonces.insert(nonce_key);
 
-        let id = intent.intent_id.clone();
-        self.records.insert(
-            id.clone(),
-            PolicyRecord {
-                intent,
-                status: IntentStatus::Pending,
-                approvers: BTreeSet::new(),
-                created_at: now,
-                receipt: None,
-            },
-        );
+        let record = self.records.entry(id).or_insert(PolicyRecord {
+            intent,
+            status: IntentStatus::Pending,
+            approvers: BTreeSet::new(),
+            created_at: now,
+            escrow_entry_id: None,
+            receipt: None,
+        });
 
-        Ok(self.records.get(&id).expect("just inserted"))
+        Ok(record)
+    }
+
+    /// Binds a posted ledger escrow `entry_id` to an existing withdrawal intent.
+    pub fn bind_escrow_entry(
+        &mut self,
+        intent_id: &str,
+        entry_id: impl Into<String>,
+    ) -> Result<(), PolicyError> {
+        let record = self
+            .records
+            .get_mut(intent_id)
+            .ok_or_else(|| PolicyError::IntentNotFound(intent_id.to_string()))?;
+        record.escrow_entry_id = Some(entry_id.into());
+        Ok(())
+    }
+
+    /// Rolls back a `Pending` intent that has not been backed by a ledger escrow entry.
+    ///
+    /// Removes the record, frees `(account_id, nonce)` for retry after funding, and releases
+    /// reserved velocity capacity. Returns `true` if the intent was rolled back.
+    pub fn rollback_unfunded_intent(&mut self, intent_id: &str) -> bool {
+        let should_remove = self
+            .records
+            .get(intent_id)
+            .is_some_and(|r| r.status == IntentStatus::Pending && r.escrow_entry_id.is_none());
+        if !should_remove {
+            return false;
+        }
+        if let Some(removed) = self.records.remove(intent_id) {
+            self.used_account_nonces
+                .remove(&(removed.intent.account_id, removed.intent.nonce));
+            self.velocity_log.retain(|(id, _, _)| id != intent_id);
+            return true;
+        }
+        false
     }
 
     /// Records an approver's vote. Transitions `Pending -> Approved` once `min_approvals` distinct
@@ -320,7 +357,7 @@ mod tests {
         }
     }
 
-    fn sample_intent(id: &str, amount: i128, nonce: u64) -> WithdrawalIntent {
+    fn sample_intent(id: &str, amount: i64, nonce: u64) -> WithdrawalIntent {
         WithdrawalIntent {
             intent_id: id.to_string(),
             account_id: "user_alice".to_string(),
@@ -413,5 +450,38 @@ mod tests {
             engine.sign_approved_intent("w-1", &mut cluster, now),
             Err(PolicyError::InvalidState { .. })
         ));
+    }
+
+    #[test]
+    fn bind_escrow_and_rollback_unfunded_intent_work_as_expected() {
+        let mut engine = SigningPolicyEngine::new(test_config());
+        let now = Utc::now();
+
+        let intent = sample_intent("w-unfunded", 700_000, 1);
+        engine.submit_intent(intent.clone(), now).unwrap();
+        assert!(engine.get_record("w-unfunded").unwrap().escrow_entry_id.is_none());
+
+        // Rolling back unfunded intent frees both (account_id, nonce) and velocity capacity.
+        assert!(engine.rollback_unfunded_intent("w-unfunded"));
+        assert!(engine.get_record("w-unfunded").is_none());
+        assert!(!engine.rollback_unfunded_intent("w-unfunded"));
+
+        // Re-submitting exact same (account_id, nonce) and amount succeeds and binds escrow.
+        engine.submit_intent(intent, now).unwrap();
+        engine
+            .bind_escrow_entry("w-unfunded", "escrow-entry-123")
+            .unwrap();
+        assert_eq!(
+            engine
+                .get_record("w-unfunded")
+                .unwrap()
+                .escrow_entry_id
+                .as_deref(),
+            Some("escrow-entry-123")
+        );
+
+        // Funded intent must NOT be rolled back.
+        assert!(!engine.rollback_unfunded_intent("w-unfunded"));
+        assert!(engine.get_record("w-unfunded").is_some());
     }
 }

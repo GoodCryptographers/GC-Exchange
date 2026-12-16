@@ -16,6 +16,7 @@ fn error_tag(err: &MatchingError) -> &'static str {
         MatchingError::Overflow => "OVERFLOW",
         MatchingError::SelfTradePrevented => "SELF_TRADE",
         MatchingError::OrderNotFound => "ORDER_NOT_FOUND",
+        MatchingError::DuplicateOrderId(_) => "DUPLICATE_ORDER",
         MatchingError::Ledger(LedgerError::InsufficientBalance { .. }) => "INSUFFICIENT_BALANCE",
         MatchingError::Ledger(LedgerError::AccountNotFound(_)) => "ACCOUNT_NOT_FOUND",
         MatchingError::Ledger(LedgerError::AccountExists(_)) => "DUPLICATE_ACCOUNT",

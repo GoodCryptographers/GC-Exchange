@@ -25,6 +25,8 @@ struct EvidenceBundle {
     sprint_id: String,
     generated_at: DateTime<Utc>,
     git_commit: String,
+    git_worktree_clean: Option<bool>,
+    git_dirty_path_count: Option<usize>,
     seed: u64,
     all_checks_green: bool,
     wycheproof_ed25519: WycheproofSuiteSummary,
@@ -48,12 +50,27 @@ fn current_git_sha() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+fn current_git_dirty_path_count() -> Option<usize> {
+    let output = Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=normal"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.is_empty())
+            .count(),
+    )
+}
+
 fn render_markdown(b: &EvidenceBundle) -> String {
     format!(
         r#"# GC-EXCHANGE Verification Evidence Report (`{sprint}`)
 
 - **Generated At (UTC):** `{ts}`
 - **Git Commit:** `{sha}`
+- **Git Worktree:** `{worktree}`
 - **Deterministic Seed:** `{seed}`
 - **Overall Status:** **{status}**
 - **Stack Mode:** 100% Python-Free, Isolated Synthetic Rust Laboratory
@@ -140,6 +157,11 @@ fn render_markdown(b: &EvidenceBundle) -> String {
         sprint = b.sprint_id,
         ts = b.generated_at.to_rfc3339(),
         sha = b.git_commit,
+        worktree = match b.git_dirty_path_count {
+            Some(0) => "CLEAN".to_string(),
+            Some(count) => format!("DIRTY ({count} changed paths)"),
+            None => "UNKNOWN".to_string(),
+        },
         seed = b.seed,
         status = if b.all_checks_green { "PASS (ALL GREEN)" } else { "FAIL" },
         ed_name = b.wycheproof_ed25519.suite_name,
@@ -246,12 +268,15 @@ fn main() {
         && matching_engine_suite.is_green()
         && chain_finality_suite.is_green()
         && key_lifecycle_suite.is_green();
+    let git_dirty_path_count = current_git_dirty_path_count();
 
     let bundle = EvidenceBundle {
         programme: "GC-EXCHANGE".to_string(),
         sprint_id: "GCEX-001".to_string(),
         generated_at: Utc::now(),
         git_commit: current_git_sha(),
+        git_worktree_clean: git_dirty_path_count.map(|count| count == 0),
+        git_dirty_path_count,
         seed,
         all_checks_green,
         wycheproof_ed25519,

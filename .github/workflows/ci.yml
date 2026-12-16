@@ -13,13 +13,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Guard against committed private findings
         run: |
           if [ -n "$(git ls-files findings-private)" ]; then
             echo "ERROR: findings-private files are tracked in git!"
             git ls-files findings-private
+            exit 1
+          fi
+
+      - name: Guard against Python files in GC-Exchange
+        run: |
+          if [ -n "$(git ls-files '*.py')" ]; then
+            echo "ERROR: Python files are tracked in GC-Exchange!"
+            git ls-files '*.py'
             exit 1
           fi
 
@@ -40,11 +48,25 @@ jobs:
         working-directory: lab
         run: cargo run -p evidence-reporter -- --output-dir ../reports --seed 20261214
 
+      - name: Guard executable API authentication
+        run: |
+          grep -F 'build_authenticated_router(state, synthetic_auth_guard())' lab/crates/exchange-api/src/main.rs
+          if grep -F 'build_router(state)' lab/crates/exchange-api/src/main.rs; then
+            echo 'Unauthenticated executable router detected'
+            exit 1
+          fi
+
+      - name: Verify web engine
+        run: node web/tests/verify_engine.mjs
+
   cpp-matching-engine:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Ensure CMake is installed
+        run: command -v cmake >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y cmake)
 
       - name: Build and test C++17 ASan/UBSan matching engine
         run: |
@@ -56,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install OpenSSL development headers and CMake
         run: |
@@ -73,10 +95,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -92,13 +114,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Ensure CMake is installed
+        run: command -v cmake >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y cmake)
 
       - name: Set up Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"

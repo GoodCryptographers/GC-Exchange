@@ -291,7 +291,7 @@ async fn h005_concurrent_ledger_conservation_idempotency_and_audit_chain() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h004_concurrent_velocity_cap_replay_rejection_and_frost_binding() {
-    let velocity_cap_atomic: i128 = 50_000;
+    let velocity_cap_atomic: i64 = 50_000;
     let config = PolicyConfig {
         allowed_destinations: BTreeSet::from(["syn_cold_vault_01".to_string()]),
         authorized_approvers: BTreeSet::from([
@@ -402,7 +402,7 @@ async fn h004_concurrent_velocity_cap_replay_rejection_and_frost_binding() {
     }
 
     let accepted = accepted_intents.lock().expect("mutex not poisoned").clone();
-    let total_accepted_volume: i128 = accepted.iter().map(|i| i.amount_atomic).sum();
+    let total_accepted_volume: i64 = accepted.iter().map(|i| i.amount_atomic).sum();
 
     assert!(
         total_accepted_volume > 0,

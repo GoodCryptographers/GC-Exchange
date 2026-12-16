@@ -67,6 +67,9 @@ pub enum ChainError {
     #[error("invalid block height: expected {expected}, got {got}")]
     InvalidBlockHeight { expected: u64, got: u64 },
 
+    #[error("block height overflow")]
+    HeightOverflow,
+
     #[error("parent hash mismatch: expected '{expected}', got '{got}'")]
     ParentHashMismatch { expected: String, got: String },
 
@@ -240,7 +243,7 @@ impl FinalityTracker {
         }
 
         if let Some(tip) = self.canonical_chain.last() {
-            let expected_height = tip.height + 1;
+            let expected_height = tip.height.checked_add(1).ok_or(ChainError::HeightOverflow)?;
             if block.height != expected_height {
                 return Err(ChainError::InvalidBlockHeight {
                     expected: expected_height,
@@ -276,9 +279,10 @@ impl FinalityTracker {
             }
             if idx > 0 {
                 let prev = &fork_blocks[idx - 1];
-                if blk.height != prev.height + 1 {
+                let expected_height = prev.height.checked_add(1).ok_or(ChainError::HeightOverflow)?;
+                if blk.height != expected_height {
                     return Err(ChainError::InvalidBlockHeight {
-                        expected: prev.height + 1,
+                        expected: expected_height,
                         got: blk.height,
                     });
                 }
@@ -317,17 +321,17 @@ impl FinalityTracker {
         } else if let Some(anchor_idx) = self
             .canonical_chain
             .iter()
-            .position(|b| b.height + 1 == first.height && b.hash == first.parent_hash)
+            .position(|b| b.height.checked_add(1) == Some(first.height) && b.hash == first.parent_hash)
         {
             anchor_idx + 1
         } else {
             if let Some(fh) = self.finalized_height {
-                if first.height <= fh + 1 {
+                if first.height <= fh.saturating_add(1) {
                     return Err(ChainError::DeepReorgRejected {
                         depth: self
                             .canonical_chain
                             .last()
-                            .map(|t| t.height.saturating_sub(first.height) + 1)
+                            .map(|t| t.height.saturating_sub(first.height).saturating_add(1))
                             .unwrap_or(0),
                         finalized_height: fh,
                     });
@@ -357,33 +361,52 @@ impl FinalityTracker {
             });
         }
 
-        // Orphan unfinalized suffix and quarantine pending deposits.
+        // Orphan unfinalized suffix and quarantine all pending deposits in orphaned blocks
+        // (including deposits registered directly via `notify_deposit`).
         let orphaned: Vec<SyntheticBlock> = self.canonical_chain.drain(split_idx..).collect();
+        let orphaned_hashes: HashSet<&str> = orphaned.iter().map(|b| b.hash.as_str()).collect();
+        let orphaned_heights: HashMap<&str, u64> = orphaned
+            .iter()
+            .map(|b| (b.hash.as_str(), b.height))
+            .collect();
         let mut quarantined_in_reorg = 0usize;
 
-        for blk in &orphaned {
-            for dep in &blk.deposits {
-                let key = (dep.txid.clone(), dep.vout, blk.hash.clone());
-                if let Some(rec) = self.records.get_mut(&key) {
-                    if rec.state == DepositState::PendingConfirmation {
-                        rec.state = DepositState::QuarantinedOnReorg;
-                        quarantined_in_reorg += 1;
-                        self.audit.append(
-                            format!("reorg:{}:{}:{}", blk.height, blk.hash, dep.txid),
-                            "DEPOSIT_QUARANTINED_ON_REORG",
-                            serde_json::json!({
-                                "txid": dep.txid,
-                                "vout": dep.vout,
-                                "orphaned_block_height": blk.height,
-                                "orphaned_block_hash": blk.hash,
-                                "account_id": dep.account_id,
-                                "asset": dep.asset,
-                                "amount_atomic": dep.amount_atomic,
-                            })
-                            .to_string(),
-                        );
-                    }
-                }
+        let mut keys_to_quarantine: Vec<DepositKey> = self
+            .records
+            .iter()
+            .filter(|(_, rec)| {
+                rec.state == DepositState::PendingConfirmation
+                    && orphaned_hashes.contains(rec.block_hash.as_str())
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys_to_quarantine.sort();
+
+        for key in keys_to_quarantine {
+            if let Some(rec) = self.records.get_mut(&key) {
+                rec.state = DepositState::QuarantinedOnReorg;
+                quarantined_in_reorg += 1;
+                let orphaned_height = orphaned_heights
+                    .get(rec.block_hash.as_str())
+                    .copied()
+                    .unwrap_or(rec.block_height);
+                self.audit.append(
+                    format!(
+                        "reorg:{}:{}:{}",
+                        orphaned_height, rec.block_hash, rec.event.txid
+                    ),
+                    "DEPOSIT_QUARANTINED_ON_REORG",
+                    serde_json::json!({
+                        "txid": rec.event.txid,
+                        "vout": rec.event.vout,
+                        "orphaned_block_height": orphaned_height,
+                        "orphaned_block_hash": rec.block_hash,
+                        "account_id": rec.event.account_id,
+                        "asset": rec.event.asset,
+                        "amount_atomic": rec.event.amount_atomic,
+                    })
+                    .to_string(),
+                );
             }
         }
 
@@ -617,13 +640,15 @@ impl FinalityTracker {
 
         let mut to_finalize: Vec<DepositKey> = Vec::new();
         let mut new_finalized_height = self.finalized_height;
+        let mut finalized_blocks: HashMap<&str, u64> = HashMap::new();
 
         for blk in &self.canonical_chain {
-            let confirmations = tip_height.saturating_sub(blk.height) + 1;
+            let confirmations = tip_height.saturating_sub(blk.height).saturating_add(1);
             if confirmations >= self.finality_confirmations {
                 new_finalized_height = Some(
                     new_finalized_height.map_or(blk.height, |fh| fh.max(blk.height)),
                 );
+                finalized_blocks.insert(blk.hash.as_str(), blk.height);
                 for dep in &blk.deposits {
                     let key = (dep.txid.clone(), dep.vout, blk.hash.clone());
                     if let Some(rec) = self.records.get(&key) {
@@ -634,6 +659,18 @@ impl FinalityTracker {
                 }
             }
         }
+
+        let mut extra_notify_keys: Vec<DepositKey> = self
+            .records
+            .iter()
+            .filter(|(_, rec)| {
+                rec.state == DepositState::PendingConfirmation
+                    && finalized_blocks.get(rec.block_hash.as_str()) == Some(&rec.block_height)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        extra_notify_keys.sort();
+        to_finalize.extend(extra_notify_keys);
 
         // Deduplicate keys in case a block carried identical entries.
         let mut visited = HashSet::new();
@@ -1085,6 +1122,89 @@ mod tests {
         assert_eq!(tracker.ledger().get_balance("bob").unwrap(), 10_000);
         assert!(tracker.ledger().verify_invariants().is_green());
         assert!(tracker.audit().verify_chain());
+    }
+
+    #[test]
+    fn notify_deposit_is_quarantined_on_shallow_reorg() {
+        let mut tracker = setup_tracker(3);
+
+        tracker
+            .apply_block(SyntheticBlock {
+                height: 1,
+                hash: "b1".into(),
+                parent_hash: "genesis".into(),
+                deposits: vec![],
+            })
+            .unwrap();
+        tracker
+            .apply_block(SyntheticBlock {
+                height: 2,
+                hash: "b2".into(),
+                parent_hash: "b1".into(),
+                deposits: vec![],
+            })
+            .unwrap();
+
+        let state = tracker
+            .notify_deposit(2, "b2", mk_dep("tx-notify", 0, "bob", 42_000))
+            .unwrap();
+        assert_eq!(state, DepositState::PendingConfirmation);
+        assert_eq!(tracker.ledger().get_balance("bob").unwrap(), 0);
+
+        // Shallow reorg replacing block 2 (depth 1 < 3 confirmations).
+        tracker
+            .apply_fork_chain(vec![
+                SyntheticBlock {
+                    height: 2,
+                    hash: "f2".into(),
+                    parent_hash: "b1".into(),
+                    deposits: vec![],
+                },
+                SyntheticBlock {
+                    height: 3,
+                    hash: "f3".into(),
+                    parent_hash: "f2".into(),
+                    deposits: vec![],
+                },
+                SyntheticBlock {
+                    height: 4,
+                    hash: "f4".into(),
+                    parent_hash: "f3".into(),
+                    deposits: vec![],
+                },
+            ])
+            .unwrap();
+
+        assert_eq!(
+            tracker.deposit_state("tx-notify", 0, "b2"),
+            Some(DepositState::QuarantinedOnReorg)
+        );
+        assert_eq!(tracker.ledger().get_balance("bob").unwrap(), 0);
+        assert!(tracker.ledger().verify_invariants().is_green());
+        assert!(tracker.audit().verify_chain());
+    }
+
+    #[test]
+    fn height_overflow_returns_chain_error_without_panic() {
+        let mut tracker = setup_tracker(2);
+        tracker
+            .apply_block(SyntheticBlock {
+                height: u64::MAX,
+                hash: "max-blk".into(),
+                parent_hash: "prev".into(),
+                deposits: vec![],
+            })
+            .unwrap();
+
+        let err = tracker
+            .apply_block(SyntheticBlock {
+                height: u64::MAX,
+                hash: "next-blk".into(),
+                parent_hash: "max-blk".into(),
+                deposits: vec![],
+            })
+            .unwrap_err();
+        assert!(matches!(err, ChainError::HeightOverflow));
     }
 
     #[test]

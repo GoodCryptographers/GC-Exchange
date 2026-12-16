@@ -77,30 +77,30 @@ fn gen_adversarial_utf8_string(rng: &mut ChaCha20Rng, max_len: usize) -> String 
     }
 }
 
-fn pick_edge_i128(rng: &mut ChaCha20Rng) -> i128 {
+fn pick_edge_i128(rng: &mut ChaCha20Rng) -> i64 {
     match rng.gen_range(0..10) {
         0 => 0,
         1 => 1,
         2 => -1,
-        3 => i128::MIN,
-        4 => i128::MAX,
-        5 => i128::MIN + 1,
-        6 => i128::MAX - 1,
-        7 => i64::MIN as i128,
-        8 => i64::MAX as i128,
-        _ => rng.r#gen::<i128>(),
+        3 => i64::MIN,
+        4 => i64::MAX,
+        5 => i64::MIN + 1,
+        6 => i64::MAX - 1,
+        7 => i64::MIN,
+        8 => i64::MAX,
+        _ => rng.r#gen::<i64>(),
     }
 }
 
 #[test]
 fn fuzz_canonical_intent_serialization_no_panics_and_bijective() {
     let mut rng = ChaCha20Rng::seed_from_u64(0x4830_3039_5F46_555A);
-    let mut seen_intents: HashSet<(String, String, String, i128, String, u64)> =
+    let mut seen_intents: HashSet<(String, String, String, i64, String, u64)> =
         HashSet::with_capacity(CORPUS_CASES);
     let mut seen_encodings: HashSet<Vec<u8>> = HashSet::with_capacity(CORPUS_CASES);
     let mut seen_digests: HashSet<[u8; 32]> = HashSet::with_capacity(CORPUS_CASES);
 
-    let edge_amounts = [0i128, 1, -1, i128::MIN, i128::MAX];
+    let edge_amounts = [0i64, 1, -1, i64::MIN, i64::MAX];
 
     for case_idx in 0..CORPUS_CASES {
         let amount_atomic = if case_idx < edge_amounts.len() {
@@ -256,6 +256,7 @@ fn fuzz_http_auth_canonicalizer_and_guard_rejects_malformed_inputs() {
         let raw_utf8_query = gen_adversarial_utf8_string(&mut rng, 40);
         let _ = canonicalize_query(Some(&raw_utf8_query));
         let _ = build_canonical_signing_string(
+            "fuzz-key-1",
             "POST",
             "/v1/fuzz",
             Some(&raw_utf8_query),
@@ -276,6 +277,7 @@ fn fuzz_http_auth_canonicalizer_and_guard_rejects_malformed_inputs() {
         let nonce = format!("nonce-{case_idx}");
         let valid_sig = sign_canonical_request(
             &sk,
+            "fuzz-key-1",
             method.as_str(),
             uri.path(),
             uri.query(),
@@ -334,9 +336,10 @@ fn fuzz_http_auth_canonicalizer_and_guard_rejects_malformed_inputs() {
             }
             3 => {
                 // Skewed timestamp outside ±30_000 ms window
-                let skewed_ts = now_ms + if case_idx % 2 == 0 { 60_000 } else { -60_000 };
+                let skewed_ts = now_ms + if case_idx.is_multiple_of(2) { 60_000 } else { -60_000 };
                 let sig = sign_canonical_request(
                     &sk,
+                    "fuzz-key-1",
                     method.as_str(),
                     uri.path(),
                     uri.query(),
@@ -362,7 +365,7 @@ fn fuzz_http_auth_canonicalizer_and_guard_rejects_malformed_inputs() {
                     HEADER_TIMESTAMP_MS,
                     HeaderValue::from_str(&now_ms.to_string()).expect("digits"),
                 );
-                if case_idx % 2 == 0 {
+                if case_idx.is_multiple_of(2) {
                     headers.insert(HEADER_NONCE, HeaderValue::from_static(""));
                 } else {
                     headers.insert(
@@ -381,6 +384,7 @@ fn fuzz_http_auth_canonicalizer_and_guard_rejects_malformed_inputs() {
                 tampered.push(0x41);
                 let bad_sig = sign_canonical_request(
                     &sk,
+                    "fuzz-key-1",
                     method.as_str(),
                     uri.path(),
                     uri.query(),
@@ -539,7 +543,7 @@ fn fuzz_matching_engine_byte_stream_preserves_conservation_and_zero_dust() {
 
             match op_code {
                 0..=3 => {
-                    let side = if op_code % 2 == 0 {
+                    let side = if op_code.is_multiple_of(2) {
                         Side::Bid
                     } else {
                         Side::Ask
@@ -571,7 +575,7 @@ fn fuzz_matching_engine_byte_stream_preserves_conservation_and_zero_dust() {
                     }
                 }
                 _ => {
-                    if !active_orders.is_empty() && chunk[2] % 4 != 0 {
+                    if !active_orders.is_empty() && !chunk[2].is_multiple_of(4) {
                         let idx = (chunk[3] as usize) % active_orders.len();
                         let target_id = active_orders.swap_remove(idx);
                         let _ = engine.cancel_order(&target_id);

@@ -32,3 +32,20 @@ DATABASE_URL=postgres://gcex_synthetic:gcex_synthetic_only_password@127.0.0.1:54
 REDIS_URL=redis://127.0.0.1:63799/0 \
 cargo test --workspace -- --ignored
 ```
+
+### API Modes
+```bash
+# In-memory deterministic synthetic runtime (default)
+cd lab
+cargo run -p exchange-api
+
+# PostgreSQL ledger + Redis audit outbox runtime
+DATABASE_URL=postgres://gcex_synthetic:gcex_synthetic_only_password@127.0.0.1:54329/gcex_lab \
+REDIS_URL=redis://127.0.0.1:63799/0 \
+GCEX_MODE=durable \
+GCEX_BIND_ADDR=127.0.0.1:8088 \
+cargo run -p exchange-api
+
+# Live HTTP persistence test
+cargo test -p exchange-api --test durable_api_live -- --ignored --nocapture
+```

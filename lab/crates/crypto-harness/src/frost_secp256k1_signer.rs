@@ -10,7 +10,7 @@ use frost::{
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
-use crate::frost_signer::{FrostError, FrostRunSummary, SessionId};
+use crate::frost_signer::{FrostError, FrostRunSummary, SessionId, validate_unique_signers};
 
 /// Per-participant state enforcing consume-on-sign single-use nonces (`H-002`).
 struct ParticipantState {
@@ -149,16 +149,26 @@ impl FrostSecp256k1Cluster {
     }
 
     /// Round 1: Generates fresh single-use nonces & commitments for a signing session.
+    ///
+    /// Pre-validates all signers (uniqueness, threshold, membership, and session freshness)
+    /// before mutating any participant's nonce state.
     pub fn round1_commit(
         &mut self,
         session_id: &SessionId,
         signers: &[Identifier],
     ) -> Result<BTreeMap<Identifier, SigningCommitments>, FrostError> {
-        if signers.len() < usize::from(self.min_signers) {
-            return Err(FrostError::SubThreshold {
-                provided: signers.len(),
-                required: usize::from(self.min_signers),
-            });
+        let unique = validate_unique_signers(signers, self.min_signers)?;
+
+        for &id in &unique {
+            let state = self
+                .participants
+                .get(&id)
+                .ok_or_else(|| FrostError::Protocol(format!("unknown participant {id:?}")))?;
+            if state.consumed_sessions.contains(session_id)
+                || state.active_nonces.contains_key(session_id)
+            {
+                return Err(FrostError::DuplicateSessionId(session_id.0.clone()));
+            }
         }
 
         let mut commitments = BTreeMap::new();
@@ -166,12 +176,7 @@ impl FrostSecp256k1Cluster {
             let state = self
                 .participants
                 .get_mut(&id)
-                .ok_or_else(|| FrostError::Protocol(format!("unknown participant {id:?}")))?;
-            if state.consumed_sessions.contains(session_id)
-                || state.active_nonces.contains_key(session_id)
-            {
-                return Err(FrostError::DuplicateSessionId(session_id.0.clone()));
-            }
+                .expect("validated participant exists");
             let (nonces, comm) =
                 frost::round1::commit(state.key_package.signing_share(), &mut self.rng);
             state.active_nonces.insert(session_id.clone(), (nonces, comm));
@@ -393,5 +398,26 @@ mod tests {
         let _sig = cluster.sign_message(&session, b"first").unwrap();
         let err = cluster.sign_message(&session, b"second").unwrap_err();
         assert!(matches!(err, FrostError::DuplicateSessionId(_)));
+    }
+
+    #[test]
+    fn secp256k1_round1_commit_rejects_duplicate_and_invalid_signers_atomically() {
+        let mut cluster = FrostSecp256k1Cluster::new_dkg(2, 3, 77).unwrap();
+        let ids = cluster.participant_ids();
+        let p1 = ids[0];
+        let p2 = ids[1];
+        let unknown = Identifier::try_from(99u16).unwrap();
+
+        let sess_dup = SessionId("secp-atomic-dup-signer".to_string());
+        let err = cluster.round1_commit(&sess_dup, &[p1, p1]).unwrap_err();
+        assert!(matches!(err, FrostError::Protocol(_)));
+        assert!(cluster.round1_commit(&sess_dup, &[p1, p2]).is_ok());
+
+        let sess_unknown = SessionId("secp-atomic-unknown-second".to_string());
+        let err = cluster
+            .round1_commit(&sess_unknown, &[p1, unknown])
+            .unwrap_err();
+        assert!(matches!(err, FrostError::Protocol(ref msg) if msg.contains("unknown participant")));
+        assert!(cluster.round1_commit(&sess_unknown, &[p1, p2]).is_ok());
     }
 }

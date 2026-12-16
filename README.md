@@ -58,6 +58,7 @@ GC-Exchange/
 ```
 
 ## Key Documents
+- [docs/architecture/README.md](docs/architecture/README.md) — Principal architecture boundaries and system-of-record decisions.
 - [GOVERNANCE.md](GOVERNANCE.md) — Programme governance, research lifecycle, and publication ethics.
 - [SECURITY.md](SECURITY.md) — Safe-harbor research policy, disclosure rules, and secret-handling controls.
 - [research/TAXONOMY_AND_BACKLOG.md](research/TAXONOMY_AND_BACKLOG.md) — 10-domain taxonomy, public research candidates, and initial hypothesis backlog.
@@ -76,6 +77,7 @@ GC-Exchange/
 - [reports/GCEX-AUDIT-001-Open-Source-Crypto-Differential.md](reports/GCEX-AUDIT-001-Open-Source-Crypto-Differential.md) — Phase 7 sanitized open-source cryptographic differential audit.
 - [reports/VULNERABILITY_REPORT_TEMPLATE.md](reports/VULNERABILITY_REPORT_TEMPLATE.md) — Standardized template for authorized vulnerability disclosures.
 - [docs/GC-EXCHANGE-Programme.docx](docs/GC-EXCHANGE-Programme.docx) — Polished programme reference document.
+- [docs/architecture/README.md](docs/architecture/README.md) — Principal architecture boundaries and system-of-record decisions.
 
 ## Maintainer
 - **Organization:** [GoodCryptographers](https://github.com/GoodCryptographers)

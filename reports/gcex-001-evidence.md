@@ -1,7 +1,8 @@
 # GC-EXCHANGE Verification Evidence Report (`GCEX-001`)
 
-- **Generated At (UTC):** `2026-12-15T11:43:40.751320+00:00`
-- **Git Commit:** `c3d3ad3`
+- **Generated At (UTC):** `2026-12-16T16:09:42.814672+00:00`
+- **Git Commit:** `a5cf8f3`
+- **Git Worktree:** `DIRTY (34 changed paths)`
 - **Deterministic Seed:** `20261214`
 - **Overall Status:** **PASS (ALL GREEN)**
 - **Stack Mode:** 100% Python-Free, Isolated Synthetic Rust Laboratory

@@ -9,7 +9,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use ledger::{AccountKind, InMemoryLedger, LedgerError, Posting};
+use ledger::{
+    AccountKind, DurableFillSettlement, InMemoryLedger, LedgerError, PostgresLedger, Posting,
+    SettledFillReceipt,
+};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
@@ -80,6 +83,9 @@ pub enum MatchingError {
 
     #[error("order not found")]
     OrderNotFound,
+
+    #[error("duplicate active order_id '{0}'")]
+    DuplicateOrderId(String),
 
     #[error("ledger settlement error: {0}")]
     Ledger(#[from] LedgerError),
@@ -190,6 +196,9 @@ impl OrderBook {
         }
         if !(0..=BPS_DENOMINATOR).contains(&fee_bps) {
             return Err(MatchingError::Overflow);
+        }
+        if self.get_order(&order.order_id).is_some() {
+            return Err(MatchingError::DuplicateOrderId(order.order_id));
         }
         // Ensure full notional fits in `i128` without overflow.
         order
@@ -536,6 +545,37 @@ pub fn settle_fill(
     Ok(())
 }
 
+/// Settles a slice of executed `Fill`s into PostgreSQL via `PostgresLedger::settle_fill_atomic`,
+/// committing both base and quote legs in a single ACID transaction per fill.
+pub async fn settle_fills_postgres(
+    ledger: &PostgresLedger,
+    fills: &[Fill],
+    taker_side: Side,
+    correlation_prefix: &str,
+    fill_seq_start: u64,
+) -> Result<Vec<SettledFillReceipt>, MatchingError> {
+    let mut receipts = Vec::with_capacity(fills.len());
+    for (idx, fill) in fills.iter().enumerate() {
+        let fill_seq = fill_seq_start
+            .checked_add(idx as u64)
+            .ok_or(MatchingError::Overflow)?;
+        let (base_postings, quote_postings) = fill_postings(fill, taker_side)?;
+        let fill_id = format!("{fill_seq}-{}-{}", fill.maker_order_id, fill.taker_order_id);
+        let correlation_id = format!("{correlation_prefix}-{fill_seq}");
+        let description = format!("match fill {} -> {}", fill.maker_order_id, fill.taker_order_id);
+        let req = DurableFillSettlement {
+            fill_id: &fill_id,
+            correlation_id: &correlation_id,
+            description: &description,
+            base_postings: &base_postings,
+            quote_postings: &quote_postings,
+        };
+        let receipt = ledger.settle_fill_atomic(&req).await?;
+        receipts.push(receipt);
+    }
+    Ok(receipts)
+}
+
 /// Integrated matching engine pairing an `OrderBook` with base and quote `InMemoryLedger`s.
 #[derive(Clone)]
 pub struct MatchingEngine {
@@ -543,6 +583,7 @@ pub struct MatchingEngine {
     base_ledger: InMemoryLedger,
     quote_ledger: InMemoryLedger,
     fee_bps: i128,
+    fill_seq: u64,
 }
 
 impl MatchingEngine {
@@ -573,6 +614,7 @@ impl MatchingEngine {
             base_ledger,
             quote_ledger,
             fee_bps,
+            fill_seq: 0,
         })
     }
 
@@ -591,6 +633,7 @@ impl MatchingEngine {
             base_ledger,
             quote_ledger,
             fee_bps,
+            fill_seq: 0,
         })
     }
 
@@ -608,6 +651,10 @@ impl MatchingEngine {
 
     pub fn fee_bps(&self) -> i128 {
         self.fee_bps
+    }
+
+    pub fn fill_seq(&self) -> u64 {
+        self.fill_seq
     }
 
     /// Registers `"{account_id}_BASE"` and `"{account_id}_QUOTE"` as `UserLiability` accounts.
@@ -697,6 +744,7 @@ impl MatchingEngine {
         let mut staged_book = self.book.clone();
         let result = staged_book.submit_order_with_policy(order, self.fee_bps, stp)?;
 
+        let mut next_fill_seq = self.fill_seq;
         if !result.fills.is_empty() {
             let mut per_fill_postings = Vec::with_capacity(result.fills.len());
             for fill in &result.fills {
@@ -710,16 +758,26 @@ impl MatchingEngine {
             precheck_batch_ledger(&self.base_ledger, &base_refs)?;
             precheck_batch_ledger(&self.quote_ledger, &quote_refs)?;
 
+            let staged_base_ledger = self.base_ledger.clone();
+            let staged_quote_ledger = self.quote_ledger.clone();
+
             for (idx, (fill, (base_postings, quote_postings))) in
                 result.fills.iter().zip(per_fill_postings).enumerate()
             {
-                let base_key =
-                    format!("fill-base-{}-{}", fill.maker_order_id, fill.taker_order_id);
-                let quote_key =
-                    format!("fill-quote-{}-{}", fill.maker_order_id, fill.taker_order_id);
+                next_fill_seq = next_fill_seq
+                    .checked_add(1)
+                    .ok_or(MatchingError::Overflow)?;
+                let base_key = format!(
+                    "fill-base-{next_fill_seq}-{}-{}",
+                    fill.maker_order_id, fill.taker_order_id
+                );
+                let quote_key = format!(
+                    "fill-quote-{next_fill_seq}-{}-{}",
+                    fill.maker_order_id, fill.taker_order_id
+                );
                 let corr = format!("corr-{}-{idx}", fill.taker_order_id);
 
-                self.base_ledger.post_entry(
+                staged_base_ledger.post_entry(
                     base_key,
                     &corr,
                     format!(
@@ -728,7 +786,7 @@ impl MatchingEngine {
                     ),
                     base_postings,
                 )?;
-                self.quote_ledger.post_entry(
+                staged_quote_ledger.post_entry(
                     quote_key,
                     &corr,
                     format!(
@@ -738,8 +796,12 @@ impl MatchingEngine {
                     quote_postings,
                 )?;
             }
+
+            self.base_ledger = staged_base_ledger;
+            self.quote_ledger = staged_quote_ledger;
         }
 
+        self.fill_seq = next_fill_seq;
         self.book = staged_book;
         Ok(result)
     }
@@ -1329,6 +1391,61 @@ mod tests {
         assert_eq!(res.fills[0].taker_fee_atomic, 5);
         assert!(ledger.verify_invariants().is_green());
         assert_eq!(ledger.get_balance(SYS_FEE_QUOTE_ACCOUNT).unwrap(), 5);
+    }
+
+    #[test]
+    fn duplicate_active_order_id_is_rejected() {
+        let mut book = OrderBook::new();
+        book.submit_order(make_order("dup-1", "alice", Side::Bid, 100, 5, 1), 0)
+            .unwrap();
+        let err = book
+            .submit_order(make_order("dup-1", "bob", Side::Ask, 110, 5, 2), 0)
+            .unwrap_err();
+        assert!(matches!(err, MatchingError::DuplicateOrderId(ref id) if id == "dup-1"));
+        assert_eq!(book.order_count(), 1);
+    }
+
+    #[test]
+    fn reused_order_ids_use_monotonic_fill_seq_settlement_keys() {
+        let mut engine = MatchingEngine::new(0).unwrap();
+        engine.register_trader("alice").unwrap();
+        engine.register_trader("bob").unwrap();
+        engine.deposit_base("alice", 20, "dep-a-base").unwrap();
+        engine.deposit_quote("bob", 10_000, "dep-b-quote").unwrap();
+
+        // Round 1: m1 and t1 fill completely and leave the active book.
+        engine
+            .submit_order(make_order("m1", "alice", Side::Ask, 100, 5, 1))
+            .unwrap();
+        let r1 = engine
+            .submit_order(make_order("t1", "bob", Side::Bid, 100, 5, 2))
+            .unwrap();
+        assert_eq!(r1.fills.len(), 1);
+        assert_eq!(engine.fill_seq(), 1);
+
+        // Round 2: reusing the same order_ids ("m1", "t1") must still settle cleanly
+        // because monotonic fill_seq distinguishes ledger idempotency keys.
+        engine
+            .submit_order(make_order("m1", "alice", Side::Ask, 100, 7, 3))
+            .unwrap();
+        let r2 = engine
+            .submit_order(make_order("t1", "bob", Side::Bid, 100, 7, 4))
+            .unwrap();
+        assert_eq!(r2.fills.len(), 1);
+        assert_eq!(engine.fill_seq(), 2);
+
+        assert_eq!(engine.base_ledger().get_balance("alice_BASE").unwrap(), 8);
+        assert_eq!(engine.base_ledger().get_balance("bob_BASE").unwrap(), 12);
+        assert_eq!(
+            engine.quote_ledger().get_balance("alice_QUOTE").unwrap(),
+            1_200
+        );
+        assert_eq!(
+            engine.quote_ledger().get_balance("bob_QUOTE").unwrap(),
+            8_800
+        );
+        assert!(engine.base_ledger().verify_invariants().is_green());
+        assert!(engine.quote_ledger().verify_invariants().is_green());
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 ## 1. Strict Operational Boundaries
 GC-EXCHANGE is a defensive and academic security research programme. All work conducted in this repository and its associated laboratory MUST obey these hard boundaries:
-- **Zero Real Funds**: Never connect laboratory code to mainnet wallets, live exchange accounts, or real financial assets.
-- **Zero Real Credentials or PII**: Never store, process, or commit live API keys, real private keys, customer records, or proprietary non-public exchange data.
+- **Zero Real Funds**: Never connect laboratory code to mainnet wallets, production exchange accounts, or real financial assets. The optional Binance Spot Testnet adapter may use testnet-only balances and orders through its fixed non-production endpoint.
+- **Zero Production Credentials or PII**: Never store, process, or commit production API keys, real private keys, customer records, or proprietary non-public exchange data. Testnet credentials must be created for the non-production venue, stored only in local macOS Keychain, and never entered in the browser or committed.
+- **Testnet Scope**: The Binance adapter is fixed to `https://testnet.binance.vision`, supports only public market data, account reads, and spot test orders, and provides no withdrawal endpoint. Keep withdrawals disabled on the testnet key and do not repurpose the adapter for production.
 - **Zero Unauthorized Testing**: Never probe, fuzz, or attack live exchange infrastructure outside an explicit written authorization or published bug-bounty / Vulnerability Disclosure Program (VDP) scope.
 - **Isolated Synthetic Lab Only**: All fault injection, race-condition testing, double-spend simulation, and threshold-signing attacks execute strictly inside isolated local containers with synthetic keys and synthetic ledger balances.
 

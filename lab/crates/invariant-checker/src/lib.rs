@@ -60,7 +60,7 @@ pub fn run_deterministic_invariant_simulation(seed: u64, operations: usize) -> I
             .unwrap();
     }
 
-    let velocity_cap: i128 = 50_000;
+    let velocity_cap: i64 = 50_000;
     let mut policy = SigningPolicyEngine::new(PolicyConfig {
         allowed_destinations: BTreeSet::from(["syn_vault_allowlisted".to_string()]),
         authorized_approvers: BTreeSet::from(["appr_1".to_string(), "appr_2".to_string()]),
@@ -71,7 +71,7 @@ pub fn run_deterministic_invariant_simulation(seed: u64, operations: usize) -> I
     let mut frost = FrostCustodyCluster::new_dkg(2, 3, seed).unwrap();
 
     let mut idempotency_verified = true;
-    let mut total_accepted_withdrawals: i128 = 0;
+    let mut total_accepted_withdrawals: i64 = 0;
     let mut approved_intents: Vec<WithdrawalIntent> = Vec::new();
     let mut nonce_counter: u64 = 1;
 
@@ -153,7 +153,7 @@ pub fn run_deterministic_invariant_simulation(seed: u64, operations: usize) -> I
                     intent_id: format!("wd-{seed}-{i}"),
                     account_id: u_from.to_string(),
                     asset: "SYN_BTC".to_string(),
-                    amount_atomic: amt,
+                    amount_atomic: i64::try_from(amt).unwrap_or(i64::MAX),
                     destination: "syn_vault_allowlisted".to_string(),
                     nonce: nonce_counter,
                 };
@@ -161,7 +161,9 @@ pub fn run_deterministic_invariant_simulation(seed: u64, operations: usize) -> I
 
                 let bal = ledger.get_balance(u_from).unwrap();
                 if bal >= amt && policy.submit_intent(intent.clone(), Utc::now()).is_ok() {
-                    total_accepted_withdrawals += amt;
+                    total_accepted_withdrawals = total_accepted_withdrawals
+                        .checked_add(intent.amount_atomic)
+                        .unwrap_or(i64::MAX);
                     ledger
                         .post_entry(
                             format!("wd-lock-{i}"),

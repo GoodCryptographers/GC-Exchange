@@ -106,7 +106,13 @@ bool parse_u64(const std::string& s, uint64_t& out) {
 }
 
 __int128 abs_i128(__int128 v) {
-    return (v < 0) ? -v : v;
+    if (v == gcex::i128_min()) {
+        return gcex::i128_max();
+    }
+    unsigned __int128 uv = static_cast<unsigned __int128>(v);
+    return (v < 0)
+        ? static_cast<__int128>(static_cast<unsigned __int128>(0) - uv)
+        : v;
 }
 
 std::string trim(const std::string& s) {

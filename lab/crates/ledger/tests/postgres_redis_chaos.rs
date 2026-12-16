@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ledger::{
-    AccountKind, AuditEvent, LedgerError, Posting, PostgresLedger, RedisAuditBus,
+    AccountKind, AuditEvent, Posting, PostgresAuditOutbox, PostgresLedger, RedisAuditBus,
     verify_audit_chain,
 };
 use redis::streams::StreamRangeReply;
@@ -89,7 +89,7 @@ async fn chaos_postgres_cyclic_lock_contention_deadlock_free() {
             barrier.wait().await;
             let amt = 100 + (task_id as i128) * 10;
             // Alternate A -> B and B -> A posting order to maximize lock contention.
-            let postings = if task_id % 2 == 0 {
+            let postings = if task_id.is_multiple_of(2) {
                 vec![
                     Posting {
                         account_id: acct_a,
@@ -127,7 +127,7 @@ async fn chaos_postgres_cyclic_lock_contention_deadlock_free() {
     let mut net_a_delta: i128 = 0;
     for task_id in 0..task_count {
         let amt = 100 + (task_id as i128) * 10;
-        if task_id % 2 == 0 {
+        if task_id.is_multiple_of(2) {
             net_a_delta -= amt;
         } else {
             net_a_delta += amt;
@@ -209,40 +209,35 @@ async fn chaos_postgres_idempotent_retry_storm() {
                 },
             ];
 
-            // Under PostgreSQL READ COMMITTED, concurrent callers racing the first insert
-            // before commit hit the UNIQUE(idempotency_key) constraint; retrying immediately
-            // observes the committed entry and returns the identical entry_id.
-            let mut last_err = None;
-            for _ in 0..8 {
-                match ledger
-                    .post_entry(
-                        &idem_key,
-                        &format!("corr-storm-{suffix}-{task_id}"),
-                        "idempotent retry storm credit",
-                        postings.clone(),
-                    )
-                    .await
-                {
-                    Ok(entry) => return entry.entry_id,
-                    Err(LedgerError::Database(msg))
-                        if msg.contains("duplicate key") || msg.contains("23505") =>
-                    {
-                        last_err = Some(msg);
-                        tokio::task::yield_now().await;
-                    }
-                    Err(other) => panic!("unexpected error in retry storm task {task_id}: {other}"),
-                }
-            }
-            panic!(
-                "retry storm task {task_id} exhausted retries after unique-key race: {last_err:?}"
-            );
+            // Pg advisory xact lock serializes concurrent callers for the same idempotency_key
+            // so a single call succeeds cleanly with zero 23505 unique-violation errors.
+            ledger
+                .post_entry(
+                    &idem_key,
+                    &format!("corr-storm-{suffix}-{task_id}"),
+                    "idempotent retry storm credit",
+                    postings,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("unexpected error in retry storm task {task_id}: {e}"))
         }));
     }
 
     let mut entry_ids = HashSet::new();
+    let mut correlations = HashSet::new();
+    let mut descriptions = HashSet::new();
+    let mut postings_sets = HashSet::new();
     for handle in handles {
-        let entry_id = handle.await.expect("task joined");
-        entry_ids.insert(entry_id);
+        let entry = handle.await.expect("task joined");
+        entry_ids.insert(entry.entry_id);
+        correlations.insert(entry.correlation_id);
+        descriptions.insert(entry.description);
+        let pairs: Vec<(String, i128)> = entry
+            .postings
+            .into_iter()
+            .map(|p| (p.account_id, p.amount_atomic))
+            .collect();
+        postings_sets.insert(pairs);
     }
 
     assert_eq!(
@@ -250,6 +245,13 @@ async fn chaos_postgres_idempotent_retry_storm() {
         1,
         "all 16 concurrent callers must resolve to the exact same entry_id: {entry_ids:?}"
     );
+    assert_eq!(
+        correlations.len(),
+        1,
+        "all 16 concurrent callers must receive persisted correlation_id: {correlations:?}"
+    );
+    assert_eq!(descriptions.len(), 1);
+    assert_eq!(postings_sets.len(), 1);
 
     let final_bal: i64 = sqlx::query("SELECT balance_atomic FROM accounts WHERE account_id = $1")
         .bind(&target)
@@ -351,5 +353,129 @@ async fn chaos_redis_audit_stream_roundtrip_and_chain_verification() {
     assert!(
         !verify_audit_chain(&tampered),
         "tampered audit chain unexpectedly passed verification"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Docker Compose PostgreSQL and Redis (DATABASE_URL, REDIS_URL)"]
+async fn chaos_redis_audit_stream_recovery_across_restart() {
+    let url = redis_url();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let stream_key = format!("gcex:audit:recover:{suffix}");
+
+    let bus1 = RedisAuditBus::new(&url, &stream_key).expect("create initial redis audit bus");
+    let ev1 = bus1
+        .append("corr-rec-1", "ACCOUNT_CREATED", r#"{"account":"user_rec"}"#)
+        .await
+        .expect("append ev1");
+    let ev2 = bus1
+        .append("corr-rec-2", "DEPOSIT_POSTED", r#"{"amount":1000}"#)
+        .await
+        .expect("append ev2");
+    drop(bus1);
+
+    let bus2 = RedisAuditBus::new(&url, &stream_key).expect("create restarted redis audit bus");
+    let (rec_seq, rec_hash) = bus2
+        .recover_from_stream()
+        .await
+        .expect("recover from stream tail");
+    assert_eq!(rec_seq, 2);
+    assert_eq!(rec_hash, ev2.entry_hash);
+
+    let ev3 = bus2
+        .append("corr-rec-3", "WITHDRAWAL_REQUESTED", r#"{"amount":250}"#)
+        .await
+        .expect("append ev3 after recovery");
+    assert_eq!(ev3.seq, 3);
+    assert_eq!(ev3.prev_hash, ev2.entry_hash);
+
+    let ev4 = bus2
+        .append("corr-rec-4", "WITHDRAWAL_FROST_SIGNED", r#"{"quorum":"2-of-3"}"#)
+        .await
+        .expect("append ev4 after recovery");
+    assert_eq!(ev4.seq, 4);
+    assert_eq!(ev4.prev_hash, ev3.entry_hash);
+
+    let chain = vec![ev1, ev2, ev3, ev4];
+    assert!(verify_audit_chain(&chain));
+}
+
+#[tokio::test]
+#[ignore = "requires live Docker Compose PostgreSQL and Redis (DATABASE_URL, REDIS_URL)"]
+async fn chaos_multi_replica_outbox_relay_preserves_hash_chain() {
+    let pool = PgPool::connect(&database_url()).await.expect("connect pg");
+    let ledger = PostgresLedger::new(pool.clone());
+    ledger.run_migrations().await.expect("run migrations");
+
+    let r_url = redis_url();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let stream_key = format!("gcex:audit:multi-replica:{suffix}");
+
+    // Drain any stale undelivered rows left by prior aborted runs into an isolated scratch stream
+    // so our 12 newly inserted rows map cleanly to the test stream.
+    let pre_outbox = PostgresAuditOutbox::new(pool.clone());
+    let scratch_redis = RedisAuditBus::new(&r_url, format!("gcex:audit:scratch:{suffix}"))
+        .expect("create scratch redis bus");
+    while pre_outbox
+        .deliver_one(&scratch_redis)
+        .await
+        .expect("drain stale outbox")
+    {}
+
+    for i in 0..12 {
+        ledger
+            .append_audit_outbox(
+                &format!("multi-{suffix}-{i}"),
+                "MULTI_REPLICA_EVENT",
+                &serde_json::json!({ "idx": i, "suffix": suffix }).to_string(),
+            )
+            .await
+            .expect("insert outbox row");
+    }
+
+    let outbox_a = Arc::new(PostgresAuditOutbox::new(pool.clone()));
+    let outbox_b = Arc::new(PostgresAuditOutbox::new(pool.clone()));
+    let redis_a = Arc::new(RedisAuditBus::new(&r_url, &stream_key).expect("create redis_a"));
+    let redis_b = Arc::new(RedisAuditBus::new(&r_url, &stream_key).expect("create redis_b"));
+
+    let barrier = Arc::new(Barrier::new(2));
+    let b1 = Arc::clone(&barrier);
+    let oa = Arc::clone(&outbox_a);
+    let ra = Arc::clone(&redis_a);
+    let h1 = tokio::spawn(async move {
+        b1.wait().await;
+        let mut count = 0usize;
+        while oa.deliver_one(&ra).await.expect("replica A deliver_one") {
+            count += 1;
+        }
+        count
+    });
+
+    let b2 = Arc::clone(&barrier);
+    let ob = Arc::clone(&outbox_b);
+    let rb = Arc::clone(&redis_b);
+    let h2 = tokio::spawn(async move {
+        b2.wait().await;
+        let mut count = 0usize;
+        while ob.deliver_one(&rb).await.expect("replica B deliver_one") {
+            count += 1;
+        }
+        count
+    });
+
+    let delivered_a = h1.await.expect("replica A joined");
+    let delivered_b = h2.await.expect("replica B joined");
+    assert_eq!(delivered_a + delivered_b, 12);
+
+    assert_eq!(
+        outbox_a.pending_count().await.expect("pending count"),
+        0
+    );
+
+    let events = redis_a.snapshot().await.expect("snapshot stream");
+    assert_eq!(events.len(), 12);
+    assert!(
+        verify_audit_chain(&events),
+        "multi-replica outbox relay broke Redis SHA-256 hash chain"
     );
 }

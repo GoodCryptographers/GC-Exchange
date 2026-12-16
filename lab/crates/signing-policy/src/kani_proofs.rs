@@ -49,8 +49,8 @@ fn assert_canonical_layout(intent: &WithdrawalIntent, bytes: &[u8]) {
     assert_eq!(&bytes[offset..offset + asset_bytes.len()], asset_bytes);
     offset += asset_bytes.len();
 
-    assert_eq!(&bytes[offset..offset + 16], &intent.amount_atomic.to_be_bytes());
-    offset += 16;
+    assert_eq!(&bytes[offset..offset + 8], &intent.amount_atomic.to_be_bytes());
+    offset += 8;
 
     let dest_bytes = intent.destination.as_bytes();
     let dest_len = u32::try_from(dest_bytes.len()).unwrap();
@@ -92,11 +92,11 @@ fn prove_canonical_bytes_domain_prefix_and_bijection() {
 #[kani::proof]
 #[kani::unwind(32)]
 fn prove_velocity_cap_enforced_across_submissions() {
-    let cap: i128 = kani::any();
+    let cap: i64 = kani::any();
     kani::assume(cap >= 0);
 
-    let amt1: i128 = kani::any();
-    let amt2: i128 = kani::any();
+    let amt1: i64 = kani::any();
+    let amt2: i64 = kani::any();
 
     let config = PolicyConfig {
         allowed_destinations: BTreeSet::from(["dest_1".to_string()]),
@@ -125,7 +125,7 @@ fn prove_velocity_cap_enforced_across_submissions() {
         nonce: 2,
     };
 
-    let mut accepted_total: i128 = 0;
+    let mut accepted_total: i64 = 0;
 
     if engine.submit_intent(intent1, now).is_ok() {
         assert!(amt1 > 0);
@@ -138,7 +138,7 @@ fn prove_velocity_cap_enforced_across_submissions() {
         accepted_total = accepted_total.checked_add(amt2).unwrap();
     }
 
-    let window_sum: i128 = engine.velocity_log.iter().map(|(_, amt)| *amt).sum();
+    let window_sum: i64 = engine.velocity_log.iter().map(|(_, _, amt)| *amt).sum();
     assert_eq!(window_sum, accepted_total);
     assert!(accepted_total >= 0);
     assert!(accepted_total <= cap);

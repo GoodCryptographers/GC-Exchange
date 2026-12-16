@@ -14,7 +14,9 @@ chrono.workspace = true
 crypto-harness = { path = "../crypto-harness" }
 ed25519-dalek.workspace = true
 hex.workspace = true
+hmac.workspace = true
 ledger = { path = "../ledger" }
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -22,6 +24,9 @@ signing-policy = { path = "../signing-policy" }
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
+redis.workspace = true
+sqlx.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

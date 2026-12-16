@@ -1,0 +1,7 @@
+{
+  "name": "gc-exchange-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "GC-EXCHANGE synthetic-only offline web terminal (zero external dependencies)"
+}

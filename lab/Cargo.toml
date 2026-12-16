@@ -32,11 +32,13 @@ ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 frost-ed25519 = "2.1"
 frost-secp256k1 = "2.2"
 hex = "0.4"
+hmac = "0.12"
 k256 = { version = "0.13", features = ["ecdsa"] }
 proptest = "1.6"
 rand = "0.8"
 rand_chacha = "0.3"
 redis = { version = "0.27", features = ["tokio-comp"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -45,5 +47,5 @@ thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
-wycheproof = "0.6"
 zeroize = { version = "1.8", features = ["derive"] }
+wycheproof = "0.6"

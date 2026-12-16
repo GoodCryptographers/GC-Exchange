@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GC-EXCHANGE · Synthetic Custody &amp; Matching Lab Terminal</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" aria-label="GC-EXCHANGE">
+          <svg class="brand-logo" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="9" height="9" rx="1.5" fill="#00c087" />
+            <rect x="13" y="2" width="9" height="9" rx="1.5" fill="#2b3240" stroke="#00c087" stroke-width="1.2" />
+            <rect x="2" y="13" width="9" height="9" rx="1.5" fill="#2b3240" stroke="#f6465d" stroke-width="1.2" />
+            <rect x="13" y="13" width="9" height="9" rx="1.5" fill="#f0b90b" />
+          </svg>
+          <span class="brand-name">GC-EXCHANGE</span>
+        </div>
+
+        <span id="environment-badge" class="lab-badge" title="Strictly isolated local synthetic simulation. Zero real funds or private keys.">
+          SYNTHETIC LAB · ZERO REAL FUNDS
+        </span>
+
+        <nav class="nav-tabs" aria-label="Terminal Views">
+          <button type="button" class="nav-tab active" data-view="spot">Spot Trade</button>
+          <button type="button" class="nav-tab" data-view="testnet">Binance Testnet</button>
+          <button type="button" class="nav-tab" data-view="custody">FROST Custody &amp; Withdrawals</button>
+          <button type="button" class="nav-tab" data-view="ledger">Ledger &amp; Invariants</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <label id="synthetic-pair-controls" class="pair-select-wrap" aria-label="Active Trading Pair">
+          <span class="muted-label">PAIR</span>
+          <select id="pair-select" class="select-ctrl">
+            <option value="SYN_BTC/SYN_USD">SYN_BTC / SYN_USD</option>
+            <option value="SYN_ETH/SYN_USD">SYN_ETH / SYN_USD</option>
+            <option value="SYN_SOL/SYN_USD">SYN_SOL / SYN_USD</option>
+          </select>
+        </label>
+
+        <button type="button" id="loopback-pill" class="status-pill offline" title="Click to inspect Loopback API Connector (127.0.0.1:8088)">
+          <span class="status-dot"></span>
+          <span id="loopback-pill-text">127.0.0.1:8088 · Offline Sim</span>
+        </button>
+
+        <div id="synthetic-sim-controls" class="sim-controls">
+          <button type="button" id="mm-toggle-btn" class="btn btn-sm btn-accent" title="Pause or resume deterministic synthetic market maker">
+            Pause MM
+          </button>
+          <button type="button" id="reset-seed-btn" class="btn btn-sm" title="Reset order book, ledgers, and audit bus to deterministic seed 20261214">
+            Reset Seed
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 24h Market Ticker Ribbon -->
+    <section id="synthetic-ticker-ribbon" class="ticker-ribbon" aria-label="24h Synthetic Market Ticker">
+      <div class="ticker-main">
+        <span id="ticker-pair-title" class="ticker-pair">SYN_BTC/SYN_USD</span>
+        <span id="ticker-last-price" class="ticker-price mono up">--</span>
+        <span id="ticker-change" class="ticker-change mono up">--</span>
+      </div>
+      <div class="ticker-stats">
+        <div class="ticker-stat">
+          <span class="stat-label">24h High</span>
+          <span id="ticker-high" class="stat-value mono">--</span>
+        </div>
+        <div class="ticker-stat">
+          <span class="stat-label">24h Low</span>
+          <span id="ticker-low" class="stat-value mono">--</span>
+        </div>
+        <div class="ticker-stat">
+          <span class="stat-label">24h Vol (<span id="ticker-vol-unit">SYN_BTC</span>)</span>
+          <span id="ticker-vol" class="stat-value mono">--</span>
+        </div>
+        <div class="ticker-stat">
+          <span class="stat-label">Taker Fee</span>
+          <span class="stat-value mono badge-neutral">17 bps</span>
+        </div>
+        <div class="ticker-stat">
+          <span class="stat-label">Engine Parity</span>
+          <span id="parity-badge" class="stat-value mono badge-green">0-dust i128</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- VIEW 1: SPOT TRADE (OKX-STYLE 4-ZONE GRID)                            -->
+    <!-- ===================================================================== -->
+    <main id="view-spot" class="view-pane active">
+      <div class="spot-grid">
+        <!-- Zone 1: Chart Pane -->
+        <section class="panel chart-panel">
+          <div class="panel-header chart-toolbar">
+            <div class="toolbar-group" id="timeframe-bar">
+              <button type="button" class="tf-btn active" data-tf="1m">1m</button>
+              <button type="button" class="tf-btn" data-tf="5m">5m</button>
+              <button type="button" class="tf-btn" data-tf="15m">15m</button>
+              <button type="button" class="tf-btn" data-tf="1H">1H</button>
+              <button type="button" class="tf-btn" data-tf="4H">4H</button>
+            </div>
+            <div class="ma-readout mono" id="ma-readout">
+              <span class="ma7-tag">MA(7): <strong id="ma7-val">--</strong></span>
+              <span class="ma25-tag">MA(25): <strong id="ma25-val">--</strong></span>
+            </div>
+            <div class="toolbar-group" id="chart-mode-bar">
+              <button type="button" class="mode-btn active" data-mode="candles">Candles</button>
+              <button type="button" class="mode-btn" data-mode="depth">Depth</button>
+            </div>
+          </div>
+          <div class="chart-canvas-wrap">
+            <canvas id="market-chart"></canvas>
+          </div>
+        </section>
+
+        <!-- Zone 2: Live L2 Order Book & Recent Trades -->
+        <section class="panel orderbook-panel">
+          <div class="panel-header">
+            <span class="panel-title">Order Book (L2)</span>
+            <span class="panel-sub mono">FIFO · Tick Exact</span>
+          </div>
+          <div class="ob-cols mono">
+            <span>Price (<span class="quote-sym">SYN_USD</span>)</span>
+            <span class="align-right">Qty (<span class="base-sym">SYN_BTC</span>)</span>
+            <span class="align-right">Total</span>
+          </div>
+          <div id="ob-asks" class="ob-side ob-asks mono"></div>
+          <div class="ob-spread mono">
+            <span id="ob-mid-price" class="spread-mid">--</span>
+            <span id="ob-spread-val" class="spread-diff">Spread --</span>
+          </div>
+          <div id="ob-bids" class="ob-side ob-bids mono"></div>
+
+          <div class="panel-header trades-subhead">
+            <span class="panel-title">Recent Trades</span>
+            <span class="panel-sub mono">Price · Qty · Time</span>
+          </div>
+          <div id="trades-tape" class="trades-tape mono"></div>
+        </section>
+
+        <!-- Zone 3: Pro Order Ticket -->
+        <aside class="panel ticket-panel">
+          <div class="panel-header">
+            <span class="panel-title">Order Ticket</span>
+            <span class="panel-sub mono">Trader: trader_01</span>
+          </div>
+          <div class="ticket-body">
+            <div class="segmented-tabs" id="order-type-tabs">
+              <button type="button" class="seg-btn active" data-otype="Limit">Limit</button>
+              <button type="button" class="seg-btn" data-otype="Market">Market</button>
+            </div>
+
+            <div class="side-toggle" id="order-side-toggle">
+              <button type="button" class="side-btn buy active" data-side="Bid">Buy <span class="base-sym">SYN_BTC</span></button>
+              <button type="button" class="side-btn sell" data-side="Ask">Sell <span class="base-sym">SYN_BTC</span></button>
+            </div>
+
+            <div class="form-field" id="price-field-wrap">
+              <div class="field-label-row">
+                <label for="order-price-input">Price</label>
+                <span class="mono muted" id="price-unit-label">SYN_USD</span>
+              </div>
+              <input id="order-price-input" type="text" class="input-ctrl mono" inputmode="decimal" value="96420.00" />
+            </div>
+
+            <div class="form-field">
+              <div class="field-label-row">
+                <label for="order-qty-input">Quantity</label>
+                <span class="mono muted" id="qty-unit-label">SYN_BTC</span>
+              </div>
+              <input id="order-qty-input" type="text" class="input-ctrl mono" inputmode="decimal" value="0.2500" />
+            </div>
+
+            <div class="pct-controls">
+              <input id="order-pct-slider" type="range" min="0" max="100" step="5" value="0" class="pct-slider" aria-label="Order size percentage" />
+              <div class="pct-buttons">
+                <button type="button" class="pct-btn" data-pct="25">25%</button>
+                <button type="button" class="pct-btn" data-pct="50">50%</button>
+                <button type="button" class="pct-btn" data-pct="75">75%</button>
+                <button type="button" class="pct-btn" data-pct="100">100%</button>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <div class="field-label-row">
+                <label for="stp-select">Self-Trade Prevention</label>
+                <span class="mono muted">STP</span>
+              </div>
+              <select id="stp-select" class="select-ctrl full-width mono">
+                <option value="CancelResting">CancelResting (Default)</option>
+                <option value="RejectTaker">RejectTaker</option>
+              </select>
+            </div>
+
+            <div class="ticket-summary mono">
+              <div class="sum-row">
+                <span>Available</span>
+                <span id="ticket-avail-bal">--</span>
+              </div>
+              <div class="sum-row hidden" id="ticket-est-fill-row">
+                <span>Market Fill (estimate)</span>
+                <span id="ticket-est-fill">--</span>
+              </div>
+              <div class="sum-row">
+                <span>Est. Notional</span>
+                <span id="ticket-notional">--</span>
+              </div>
+              <div class="sum-row">
+                <span>Est. Fee (17 bps)</span>
+                <span id="ticket-est-fee">--</span>
+              </div>
+            </div>
+
+            <button type="button" id="submit-order-btn" class="cta-btn buy">
+              Buy SYN_BTC
+            </button>
+
+            <div id="ticket-feedback" class="inline-feedback" role="status" aria-live="polite"></div>
+          </div>
+        </aside>
+
+        <!-- Zone 4: Bottom Activity Dock -->
+        <section class="panel dock-panel">
+          <div class="panel-header dock-header">
+            <div class="dock-tabs" id="dock-tabs">
+              <button type="button" class="dock-tab active" data-dock="open-orders">Open Orders (<span id="open-orders-count">0</span>)</button>
+              <button type="button" class="dock-tab" data-dock="order-history">Order History</button>
+              <button type="button" class="dock-tab" data-dock="trade-history">Trade History</button>
+              <button type="button" class="dock-tab" data-dock="assets">Assets</button>
+            </div>
+            <span class="panel-sub mono">Atomic Double-Entry Settlement</span>
+          </div>
+          <div class="dock-body table-scroll" id="dock-content"></div>
+        </section>
+      </div>
+    </main>
+
+    <main id="view-testnet" class="view-pane">
+      <div class="testnet-shell">
+        <section class="testnet-heading">
+          <div>
+            <div class="eyebrow">EXTERNAL VENUE · NON-PRODUCTION</div>
+            <h1>Binance Spot Testnet</h1>
+            <p>Separate from the GC-EXCHANGE synthetic ledger and custody simulator.</p>
+          </div>
+          <div class="testnet-heading-actions">
+            <div id="testnet-source-pill" class="status-pill offline" role="status" aria-live="polite">
+              <span class="status-dot"></span>
+              <span id="testnet-source-text">Not connected</span>
+            </div>
+            <button type="button" id="testnet-refresh-btn" class="btn btn-emerald" title="Refresh public market data and testnet balances">
+              Refresh
+            </button>
+          </div>
+        </section>
+
+        <section class="testnet-market-strip" aria-label="Binance Spot Testnet market summary">
+          <label class="testnet-symbol-select">
+            <span class="muted-label">SYMBOL</span>
+            <select id="testnet-symbol" class="select-ctrl mono">
+              <option value="BTCUSDT">BTCUSDT</option>
+              <option value="ETHUSDT">ETHUSDT</option>
+              <option value="SOLUSDT">SOLUSDT</option>
+            </select>
+          </label>
+          <div class="testnet-price-block">
+            <span class="stat-label">Last price · USDT</span>
+            <strong id="testnet-last-price" class="testnet-last-price mono">--</strong>
+            <span id="testnet-price-change" class="mono muted">--</span>
+          </div>
+          <div class="ticker-stat"><span class="stat-label">24h High</span><span id="testnet-high" class="stat-value mono">--</span></div>
+          <div class="ticker-stat"><span class="stat-label">24h Low</span><span id="testnet-low" class="stat-value mono">--</span></div>
+          <div class="ticker-stat"><span class="stat-label">24h Volume</span><span id="testnet-volume" class="stat-value mono">--</span></div>
+          <span id="testnet-updated" class="panel-sub mono">Not refreshed</span>
+        </section>
+
+        <div class="testnet-grid">
+          <section class="panel testnet-book-panel">
+            <div class="panel-header">
+              <span class="panel-title">Testnet Order Book</span>
+              <span class="panel-sub mono">Binance public API</span>
+            </div>
+            <div id="testnet-orderbook" class="testnet-book table-scroll">
+              <div class="empty-cell">Select Refresh to load testnet depth.</div>
+            </div>
+          </section>
+
+          <section class="panel testnet-account-panel">
+            <div class="panel-header">
+              <span class="panel-title">Testnet Account</span>
+              <span id="testnet-account-state" class="panel-sub mono">Keychain status unknown</span>
+            </div>
+            <div id="testnet-balances" class="testnet-balances">
+              <div class="empty-cell">Balances load only from your local Testnet credentials.</div>
+            </div>
+          </section>
+
+          <section class="panel testnet-order-panel">
+            <div class="panel-header">
+              <span class="panel-title">Place Testnet Order</span>
+              <span class="panel-sub mono">No withdrawals</span>
+            </div>
+            <div class="testnet-order-form">
+              <div class="testnet-order-fields">
+                <label class="form-field">
+                  <span class="field-label-row">Side</span>
+                  <select id="testnet-side" class="select-ctrl full-width">
+                    <option value="BUY">Buy</option>
+                    <option value="SELL">Sell</option>
+                  </select>
+                </label>
+                <label class="form-field">
+                  <span class="field-label-row">Order type</span>
+                  <select id="testnet-order-type" class="select-ctrl full-width">
+                    <option value="LIMIT">Limit</option>
+                    <option value="MARKET">Market</option>
+                  </select>
+                </label>
+              </div>
+              <label class="form-field">
+                <span class="field-label-row">Quantity</span>
+                <input id="testnet-quantity" type="text" inputmode="decimal" class="input-ctrl mono" placeholder="0.001" />
+              </label>
+              <label id="testnet-price-field" class="form-field">
+                <span class="field-label-row">Limit price · USDT</span>
+                <input id="testnet-limit-price" type="text" inputmode="decimal" class="input-ctrl mono" placeholder="Price" />
+              </label>
+              <label class="testnet-confirm-row">
+                <input id="testnet-order-confirm" type="checkbox" />
+                <span>I confirm this order goes to Binance Spot Testnet, not the synthetic simulator.</span>
+              </label>
+              <button type="button" id="testnet-submit-order" class="cta-btn buy" disabled>Submit Testnet Order</button>
+              <div id="testnet-order-feedback" class="inline-feedback" role="status" aria-live="polite"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- ===================================================================== -->
+    <!-- VIEW 2: FROST CUSTODY & WITHDRAWALS                                   -->
+    <!-- ===================================================================== -->
+    <main id="view-custody" class="view-pane">
+      <div class="custody-grid">
+        <!-- Left: Withdrawal Intent Builder + Velocity Meter -->
+        <section class="panel">
+          <div class="panel-header">
+            <span class="panel-title">Withdrawal Intent Builder</span>
+            <span class="panel-sub mono">GCEX-V1-WITHDRAWAL-INTENT</span>
+          </div>
+          <div class="panel-body">
+            <div id="custody-error-banner" class="error-banner hidden" role="alert"></div>
+
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label for="wd-account">Source Account</label>
+                <input id="wd-account" type="text" class="input-ctrl mono" value="trader_01" readonly />
+              </div>
+              <div class="form-field">
+                <label for="wd-asset">Synthetic Asset</label>
+                <input id="wd-asset" type="text" class="input-ctrl mono" value="SYN_BTC" readonly />
+              </div>
+              <div class="form-field">
+                <label for="wd-amount">Amount (<span class="base-sym">SYN_BTC</span>)</label>
+                <input id="wd-amount" type="text" class="input-ctrl mono" value="0.5000" />
+              </div>
+              <div class="form-field">
+                <label for="wd-nonce">Monotonic Nonce</label>
+                <input id="wd-nonce" type="number" class="input-ctrl mono" value="1" min="1" />
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label for="wd-dest-select">Destination Allowlist</label>
+              <select id="wd-dest-select" class="select-ctrl full-width mono">
+                <option value="syn_cold_vault_01">syn_cold_vault_01 (Allowlisted Vault #1)</option>
+                <option value="syn_cold_vault_02">syn_cold_vault_02 (Allowlisted Vault #2)</option>
+                <option value="syn_custody_warm_01">syn_custody_warm_01 (Allowlisted Warm #1)</option>
+                <option value="__custom__">Custom / Non-Allowlisted Address (Test Rejection)</option>
+              </select>
+            </div>
+
+            <div class="form-field hidden" id="wd-custom-dest-wrap">
+              <label for="wd-custom-dest">Custom Destination Address</label>
+              <input id="wd-custom-dest" type="text" class="input-ctrl mono" value="ext_untrusted_addr_99" />
+            </div>
+
+            <div class="preimage-box">
+              <div class="preimage-head">
+                <span>Canonical Preimage (Length-Prefixed BE)</span>
+                <span class="mono muted">Domain: GCEX-V1-WITHDRAWAL-INTENT</span>
+              </div>
+              <code id="wd-canonical-hex" class="hex-block mono">--</code>
+              <div class="preimage-digest">
+                <span class="muted">SHA-256 Digest:</span>
+                <code id="wd-digest-hex" class="mono accent-text">--</code>
+              </div>
+            </div>
+
+            <div class="velocity-card">
+              <div class="velocity-head">
+                <span>Rolling 24h Velocity Cap</span>
+                <span id="velocity-numbers" class="mono">-- / --</span>
+              </div>
+              <div class="progress-track">
+                <div id="velocity-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="velocity-foot mono muted" id="velocity-remaining">Remaining window capacity: --</div>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" id="submit-wd-btn" class="cta-btn buy">
+                Submit Intent &amp; Lock Escrow
+              </button>
+              <button type="button" id="test-unfunded-wd-btn" class="btn" title="Submit an oversized intent to verify atomic unfunded rollback">
+                Test Unfunded Rollback
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: 2-of-3 Quorum + FROST Round 1 / Round 2 Ceremony -->
+        <section class="panel">
+          <div class="panel-header">
+            <span class="panel-title">2-of-3 FROST Signing Ceremony</span>
+            <span class="panel-sub mono" id="frost-active-intent-label">No Active Intent</span>
+          </div>
+          <div class="panel-body">
+            <div class="ceremony-stepper" id="ceremony-stepper">
+              <div class="step-item" data-step="escrow">
+                <span class="step-num">1</span>
+                <span class="step-text">Escrow Lock</span>
+              </div>
+              <div class="step-item" data-step="quorum">
+                <span class="step-num">2</span>
+                <span class="step-text">2-of-3 Approvals</span>
+              </div>
+              <div class="step-item" data-step="round1">
+                <span class="step-num">3</span>
+                <span class="step-text">Round 1 Nonce Commit</span>
+              </div>
+              <div class="step-item" data-step="round2">
+                <span class="step-num">4</span>
+                <span class="step-text">Round 2 Consume-on-Sign</span>
+              </div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-title">Operator Approvals (2-of-3 Quorum)</div>
+              <div class="approver-grid">
+                <button type="button" class="approver-btn" data-approver="ops_alice">
+                  <span class="app-name mono">ops_alice</span>
+                  <span class="app-status mono" id="app-status-ops_alice">Pending</span>
+                </button>
+                <button type="button" class="approver-btn" data-approver="ops_bob">
+                  <span class="app-name mono">ops_bob</span>
+                  <span class="app-status mono" id="app-status-ops_bob">Pending</span>
+                </button>
+                <button type="button" class="approver-btn" data-approver="ops_carol">
+                  <span class="app-name mono">ops_carol</span>
+                  <span class="app-status mono" id="app-status-ops_carol">Pending</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-title">FROST Threshold Ceremony Controls</div>
+              <div class="btn-row wrap">
+                <button type="button" id="frost-r1-btn" class="btn btn-accent" disabled>
+                  Round 1: Generate Nonce Commitments
+                </button>
+                <button type="button" id="frost-r2-btn" class="btn btn-emerald" disabled>
+                  Round 2: Consume Nonce &amp; Sign
+                </button>
+                <button type="button" id="frost-reuse-btn" class="btn btn-danger-outline" disabled title="Attempt to reuse consumed Round 1 nonce to verify anti-reuse protection">
+                  Test Nonce Reuse Attack
+                </button>
+                <button type="button" id="frost-broadcast-btn" class="btn" disabled>
+                  Simulate Broadcast Settlement
+                </button>
+              </div>
+              <div id="frost-ceremony-output" class="ceremony-output mono">
+                Submit a withdrawal intent to begin the 2-of-3 FROST ceremony.
+              </div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-title">Live Ledger Escrow Lock Tracking</div>
+              <div id="escrow-tracking-box" class="escrow-stats mono"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bottom: Withdrawal Intents Table -->
+        <section class="panel custody-wide">
+          <div class="panel-header">
+            <span class="panel-title">Withdrawal Intents &amp; Escrow Ledger Records</span>
+            <span class="panel-sub mono">Click any row to inspect / continue ceremony</span>
+          </div>
+          <div class="table-scroll" id="custody-intents-table"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ===================================================================== -->
+    <!-- VIEW 3: LEDGER & INVARIANTS                                           -->
+    <!-- ===================================================================== -->
+    <main id="view-ledger" class="view-pane">
+      <div class="ledger-grid">
+        <!-- Invariant Scorecard -->
+        <section class="panel ledger-wide">
+          <div class="panel-header">
+            <span class="panel-title">Real-Time Exchange &amp; Custody Invariant Scorecard</span>
+            <span class="panel-sub mono">Zero-Floating-Point BigInt Verification</span>
+          </div>
+          <div class="scorecard-grid" id="invariant-scorecard"></div>
+        </section>
+
+        <!-- Double-Entry Account Balances -->
+        <section class="panel">
+          <div class="panel-header">
+            <span class="panel-title">Double-Entry Account Balances</span>
+            <span class="panel-sub mono">Exact BigInt Atomic Units + Formatted</span>
+          </div>
+          <div class="table-scroll" id="ledger-accounts-table"></div>
+        </section>
+
+        <!-- Loopback API Connector -->
+        <section class="panel">
+          <div class="panel-header">
+            <span class="panel-title">Loopback API Connector (Rust Lab)</span>
+            <span class="panel-sub mono">cargo run -p exchange-api</span>
+          </div>
+          <div class="panel-body">
+            <p class="help-text">
+              Optionally connect to a locally running <code>exchange-api</code> instance. Non-loopback hosts are strictly rejected per <code>SECURITY.md</code>. Falls back seamlessly to the in-browser deterministic engine when offline.
+            </p>
+            <div class="api-bar">
+              <input id="api-url-input" type="text" class="input-ctrl mono" value="http://127.0.0.1:8088" aria-label="Loopback API base URL" />
+              <button type="button" id="api-poll-btn" class="btn btn-accent">Poll Now</button>
+              <button type="button" id="api-autopoll-btn" class="btn">Auto-Poll: Off</button>
+            </div>
+            <div id="api-validation-msg" class="inline-feedback"></div>
+            <div class="api-response-box">
+              <div class="preimage-head">
+                <span>Last Probe (/healthz &amp; /v1/ledger/invariants)</span>
+                <span id="api-last-probe-time" class="mono muted">Never</span>
+              </div>
+              <pre id="api-json-output" class="json-pre mono">{ "mode": "offline-in-browser-simulation", "status": "ready" }</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- AuditBus Hash-Chained Event Log -->
+        <section class="panel ledger-wide">
+          <div class="panel-header">
+            <span class="panel-title">Tamper-Evident SHA-256 AuditBus (GCEX-V1-AUDIT-CHAIN)</span>
+            <div class="btn-row">
+              <button type="button" id="audit-verify-btn" class="btn btn-sm btn-emerald">Verify Chain</button>
+              <button type="button" id="audit-tamper-btn" class="btn btn-sm btn-danger-outline">Tamper Test</button>
+              <button type="button" id="audit-restore-btn" class="btn btn-sm hidden">Restore Original</button>
+            </div>
+          </div>
+          <div id="audit-chain-banner" class="audit-banner pass mono">
+            Chain Verified · 0 broken links
+          </div>
+          <div class="table-scroll audit-scroll" id="audit-log-table"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
