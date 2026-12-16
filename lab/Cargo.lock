@@ -2242,7 +2242,6 @@ dependencies = [
  "serde",
  "sha2",
  "thiserror",
- "uuid",
 ]
 
 [[package]]

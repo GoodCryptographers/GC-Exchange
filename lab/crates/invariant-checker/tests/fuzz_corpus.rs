@@ -532,7 +532,7 @@ fn fuzz_matching_engine_byte_stream_preserves_conservation_and_zero_dust() {
         let mut active_orders: Vec<String> = Vec::new();
         let mut executed_fills: Vec<(Fill, Side)> = Vec::new();
 
-        for (op_idx, chunk) in byte_stream.chunks_exact(4).enumerate() {
+        for (op_idx, chunk) in byte_stream.as_chunks::<4>().0.iter().enumerate() {
             let op_code = chunk[0] % 5;
             let trader = traders[(chunk[1] as usize) % traders.len()];
             let stp = if chunk[1] & 0x80 != 0 {
