@@ -242,4 +242,10 @@ Then inspect and wire the withdrawal route seam:
 
 ## 8. Resume status
 
-All Priorities 1–5 in this handoff document are completed and verified. Keep `findings-private/` untracked and maintain Python-free (`0` `.py` files) workspace hygiene.
+All Priorities 1–5 in this handoff document are completed and verified. Subsequent documentation, CI, and integration milestones completed in this cycle:
+
+- **Audit & CFP Artifacts:** Created [`reports/GCEX-AUDIT-002-Cross-Language-OrderBook-And-Finality-Audit.md`](../reports/GCEX-AUDIT-002-Cross-Language-OrderBook-And-Finality-Audit.md) (4-language matching parity, `settle_fill_atomic`, multi-replica outbox advisory locking, `api_replay_nonces`, and `FinalityTracker` reorg safety) and [`publications/CFP-PROPOSAL-001-Cross-Language-Custody-Verification.md`](../publications/CFP-PROPOSAL-001-Cross-Language-Custody-Verification.md) (Days 61–90 conference CFP proposal with 40-minute outline and live demo runbook).
+- **CI Formal Verification Upgrade:** Upgraded the formal verification CI job to real TLC model checking (`formal-tlc`) against `FrostNonceStateMachine` and `ChainFinalityReorg`.
+- **Web UI ↔ Durable API Integration:** Integrated the Web UI client with the loopback-restricted durable API (`GCEX_MODE=durable`).
+
+Keep `findings-private/` untracked and maintain Python-free (`0` `.py` files) workspace hygiene.

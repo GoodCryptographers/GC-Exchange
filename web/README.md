@@ -25,7 +25,8 @@ An institutional, OKX-inspired terminal for the **GC-Exchange** research laborat
 | `css/styles.css` | OKX-inspired dark pro exchange theme (`#0b0e11` canvas, `#121519` panels, `#1b2028` controls, `1px solid #232833` hairlines, `#00c087` emerald bids, `#f6465d` crimson asks, `tabular-nums` monospace). |
 | `js/engine.js` | Pure ES2022 `BigInt` `OrderBook` + `MatchingEngine` (FIFO price-time priority, `CancelResting`/`RejectTaker` STP, `17 bps` zero-dust settlement), `DoubleEntryLedger`, synchronous FIPS 180-4 SHA-256 `AuditBus` (`GCEX-V1-AUDIT-CHAIN`), and `2-of-3` `FrostCustodyEngine` (`GCEX-V1-WITHDRAWAL-INTENT`, velocity cap, Round 1/Round 2 consume-on-sign). |
 | `js/charts.js` | HiDPI `<canvas>` renderer with `ResizeObserver`, Candlesticks + Volume + MA7/MA25 + crosshair OHLCV tooltip, and cumulative Order Book Depth chart. |
-| `js/app.js` | UI controller, seeded deterministic synthetic market-maker, synthetic order ticket, FROST ceremony, Loopback API poller, and explicit Binance Testnet view. |
+| `js/api_client.js` | Zero-dependency ES2022 + WebCrypto Ed25519 authenticated loopback API client (**SYNTHETIC LOCALHOST LAB ONLY**), implementing the exact canonical signing format from `exchange-api/src/auth.rs` (`X-GCEX-Key-Id`, `X-GCEX-Timestamp-Ms`, `X-GCEX-Nonce`, `X-GCEX-Signature`). |
+| `js/app.js` | UI controller, seeded deterministic synthetic market-maker, synthetic order ticket, FROST ceremony, authenticated Loopback API poller/outbox relay, and explicit Binance Testnet view. |
 | `../lab/crates/exchange-api/src/binance.rs` | Fixed-host Binance Spot Testnet public market data, macOS Keychain credential lookup, signed account requests, and limited spot order requests. |
 | `tests/verify_engine.mjs` | Standalone Node.js ESM verification suite (`node:assert/strict`) covering zero-dust math, STP, FROST consume-on-sign, unfunded rollback, SHA-256 `AuditBus` tamper detection, and loopback validation. |
 
@@ -63,16 +64,26 @@ Open the UI and select **Binance Testnet**. Public ticker and depth work without
 
 The adapter exposes only Binance Spot Testnet `GET /api/v3/ticker/24hr`, `GET /api/v3/depth`, signed `GET /api/v3/account`, and signed `POST /api/v3/order`. It does not expose withdrawals, transfers, or a configurable upstream host.
 
-### Optional: Connecting to the Local Rust `exchange-api`
+### Optional: Connecting to the Local Rust `exchange-api` (`synthetic` or `durable`)
 
-If you are running the synthetic Rust laboratory backend locally:
+Start the synthetic laboratory backend locally (in-memory mode):
 
 ```bash
 cd GC-Exchange/lab
 cargo run -p exchange-api
 ```
 
-Click the `127.0.0.1:8088` status pill in the top bar (or open **Ledger & Invariants → Loopback API Connector**) and click **Poll Now** to query `/healthz` (with `/health` fallback) and `/v1/ledger/invariants`. When offline, the terminal falls back gracefully to its in-browser deterministic engine.
+Or start durable PostgreSQL + Redis mode (with persistent ledger, shared replay nonce store, and transactional audit outbox):
+
+```bash
+cd GC-Exchange/lab
+GCEX_MODE=durable cargo run -p exchange-api
+```
+
+Both modes enforce Ed25519 request authentication on `/v1/*` routes using the canonical string from `exchange-api/src/auth.rs` (`GCEX-V1-HTTP-AUTH\n{KEY_ID}\n{METHOD}\n{PATH}\n{CANONICAL_SORTED_QUERY}\n{SHA256_HEX_BODY}\n{TIMESTAMP_MS}\n{NONCE}`) and headers `X-GCEX-Key-Id`, `X-GCEX-Timestamp-Ms`, `X-GCEX-Nonce`, and `X-GCEX-Signature`. The browser client (`js/api_client.js`) uses WebCrypto Ed25519 with the deterministic **SYNTHETIC LOCALHOST LAB ONLY** keys from `main.rs` (`synthetic-read`, `synthetic-trade`, `synthetic-withdraw`) and strictly restricts CORS/requests to loopback (`127.0.0.1`, `localhost`, `[::1]`).
+
+- **Ledger & Invariants → Loopback API Connector**: click **Poll Now** (or the top-bar `127.0.0.1:8088` pill) to probe `/health` and signed `GET /v1/ledger/invariants` (displaying backend `mode`, live invariant counts, and `audit_outbox_pending` in durable mode). Click **Relay Audit Outbox** to invoke signed `POST /v1/audit/relay` (durable mode returns `{ "delivered": ... }`; synthetic mode returns HTTP 404). When offline, the terminal falls back gracefully to its in-browser deterministic engine.
+- **FROST Custody & Withdrawals → Send to Loopback API**: enable the optional toggle to send signed synthetic `createAccount`, `deposit`, `requestWithdrawal`, and `approveWithdrawal` requests directly to your loopback `exchange-api` (`ops_alice`, `sec_bob`, `risk_carol`).
 
 ---
 
@@ -83,6 +94,7 @@ Run syntax checks and the standalone Node.js ESM test suite:
 ```bash
 node --check GC-Exchange/web/js/engine.js
 node --check GC-Exchange/web/js/charts.js
+node --check GC-Exchange/web/js/api_client.js
 node --check GC-Exchange/web/js/app.js
 node --check GC-Exchange/web/tests/verify_engine.mjs
 node GC-Exchange/web/tests/verify_engine.mjs

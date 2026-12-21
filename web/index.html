@@ -494,6 +494,60 @@
               <div class="subpanel-title">Live Ledger Escrow Lock Tracking</div>
               <div id="escrow-tracking-box" class="escrow-stats mono"></div>
             </div>
+
+            <div class="subpanel loopback-custody-panel">
+              <div class="subpanel-head-row">
+                <span class="subpanel-title">Send to Loopback API (Signed Ed25519)</span>
+                <label class="toggle-inline mono">
+                  <input id="custody-api-toggle" type="checkbox" />
+                  <span>Enable</span>
+                </label>
+              </div>
+              <div class="synthetic-lab-banner mono">
+                SYNTHETIC LOCALHOST LAB ONLY · Uses deterministic keys (synthetic-trade / synthetic-withdraw) against loopback exchange-api
+              </div>
+              <div id="custody-api-controls" class="custody-api-controls hidden">
+                <div class="form-grid-2">
+                  <div class="form-field">
+                    <label for="api-wd-account">API Account ID</label>
+                    <input id="api-wd-account" type="text" class="input-ctrl mono" value="lab_user_01" />
+                  </div>
+                  <div class="form-field">
+                    <label for="api-wd-asset">API Asset</label>
+                    <input id="api-wd-asset" type="text" class="input-ctrl mono" value="SYN_BTC" />
+                  </div>
+                  <div class="form-field">
+                    <label for="api-wd-deposit">Deposit Amount (atomic)</label>
+                    <input id="api-wd-deposit" type="number" class="input-ctrl mono" value="500000" min="1" />
+                  </div>
+                  <div class="form-field">
+                    <label for="api-wd-approver">Rust API Approver</label>
+                    <select id="api-wd-approver" class="select-ctrl full-width mono">
+                      <option value="ops_alice">ops_alice</option>
+                      <option value="sec_bob">sec_bob</option>
+                      <option value="risk_carol">risk_carol</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label for="api-wd-intent-id">Intent ID (for Approve)</label>
+                  <input id="api-wd-intent-id" type="text" class="input-ctrl mono" placeholder="wd-syn_btc-1" />
+                </div>
+                <div class="btn-row wrap">
+                  <button type="button" id="api-create-acct-btn" class="btn btn-sm">Create Account</button>
+                  <button type="button" id="api-deposit-btn" class="btn btn-sm">Deposit</button>
+                  <button type="button" id="api-req-wd-btn" class="btn btn-sm btn-accent">Request Withdrawal</button>
+                  <button type="button" id="api-approve-wd-btn" class="btn btn-sm btn-emerald">Approve Intent</button>
+                </div>
+                <div class="api-response-box">
+                  <div class="preimage-head">
+                    <span id="custody-api-meta">No loopback request sent</span>
+                    <span id="custody-api-status" class="mono muted">--</span>
+                  </div>
+                  <pre id="custody-api-json-output" class="json-pre mono">{ "note": "Enable and click an action to send a signed request to http://127.0.0.1:8088" }</pre>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -535,21 +589,36 @@
         <section class="panel">
           <div class="panel-header">
             <span class="panel-title">Loopback API Connector (Rust Lab)</span>
-            <span class="panel-sub mono">cargo run -p exchange-api</span>
+            <span class="lab-badge">SYNTHETIC LOCALHOST LAB ONLY</span>
           </div>
           <div class="panel-body">
             <p class="help-text">
-              Optionally connect to a locally running <code>exchange-api</code> instance. Non-loopback hosts are strictly rejected per <code>SECURITY.md</code>. Falls back seamlessly to the in-browser deterministic engine when offline.
+              Connects to a locally running <code>exchange-api</code> (<code>GCEX_MODE=synthetic</code> or <code>GCEX_MODE=durable</code>) using Ed25519-signed headers (<code>X-GCEX-Key-Id</code>, <code>X-GCEX-Timestamp-Ms</code>, <code>X-GCEX-Nonce</code>, <code>X-GCEX-Signature</code>). Non-loopback hosts are strictly rejected per <code>SECURITY.md</code>. Falls back seamlessly to the in-browser deterministic engine when offline.
             </p>
             <div class="api-bar">
               <input id="api-url-input" type="text" class="input-ctrl mono" value="http://127.0.0.1:8088" aria-label="Loopback API base URL" />
               <button type="button" id="api-poll-btn" class="btn btn-accent">Poll Now</button>
               <button type="button" id="api-autopoll-btn" class="btn">Auto-Poll: Off</button>
+              <button type="button" id="api-relay-btn" class="btn btn-emerald" title="Trigger POST /v1/audit/relay (durable Postgres+Redis mode only)">Relay Audit Outbox</button>
+            </div>
+            <div id="api-live-summary" class="api-summary-grid mono">
+              <div class="escrow-stat-card">
+                <div class="muted">Backend Mode</div>
+                <strong id="api-mode-val">offline-sim</strong>
+              </div>
+              <div class="escrow-stat-card">
+                <div class="muted">Audit Events</div>
+                <strong id="api-audit-count-val">--</strong>
+              </div>
+              <div class="escrow-stat-card">
+                <div class="muted">Outbox Pending</div>
+                <strong id="api-outbox-pending-val">--</strong>
+              </div>
             </div>
             <div id="api-validation-msg" class="inline-feedback"></div>
             <div class="api-response-box">
               <div class="preimage-head">
-                <span>Last Probe (/healthz &amp; /v1/ledger/invariants)</span>
+                <span>Last Signed Probe (/health &amp; /v1/ledger/invariants)</span>
                 <span id="api-last-probe-time" class="mono muted">Never</span>
               </div>
               <pre id="api-json-output" class="json-pre mono">{ "mode": "offline-in-browser-simulation", "status": "ready" }</pre>

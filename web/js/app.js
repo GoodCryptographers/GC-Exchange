@@ -27,6 +27,7 @@ import {
   validateLoopbackUrl,
 } from './engine.js';
 import { ChartRenderer } from './charts.js';
+import { LoopbackApiClient } from './api_client.js';
 
 const DEFAULT_SEED = 20261214;
 const TRADER_ID = 'trader_01';
@@ -347,11 +348,14 @@ const state = {
   activeIntentId: null,
   nextWdNonce: 1,
   loopbackUrl: 'http://127.0.0.1:8088',
+  loopbackMode: 'offline-sim',
   autoPollTimerId: null,
   lastLoopbackStatus: 'offline',
   testnetCredentialsConfigured: false,
   testnetTimerId: null,
 };
+
+const apiClient = new LoopbackApiClient({ baseUrl: state.loopbackUrl, timeoutMs: 2500 });
 
 const TESTNET_API_BASE = 'http://127.0.0.1:8088/v1/testnet';
 
@@ -1285,10 +1289,13 @@ async function pollLoopbackApi({ silent = false } = {}) {
   const timeEl = document.getElementById('api-last-probe-time');
   const pillEl = document.getElementById('loopback-pill');
   const pillText = document.getElementById('loopback-pill-text');
+  const modeValEl = document.getElementById('api-mode-val');
+  const auditCountEl = document.getElementById('api-audit-count-val');
+  const outboxPendingEl = document.getElementById('api-outbox-pending-val');
 
   let baseUrl;
   try {
-    baseUrl = validateLoopbackUrl(inputEl.value.trim());
+    baseUrl = apiClient.setBaseUrl(inputEl.value.trim());
     state.loopbackUrl = baseUrl;
     msgEl.textContent = '';
     msgEl.className = 'inline-feedback';
@@ -1297,43 +1304,74 @@ async function pollLoopbackApi({ silent = false } = {}) {
     msgEl.className = 'inline-feedback err';
     pillEl.className = 'status-pill offline';
     pillText.textContent = 'Loopback Rejected';
+    modeValEl.textContent = 'rejected';
+    auditCountEl.textContent = '--';
+    outboxPendingEl.textContent = '--';
     if (!silent) showToast(err.message, 'err');
     return;
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2000);
-
   try {
-    let healthRes = await fetch(`${baseUrl}/healthz`, { signal: controller.signal });
-    if (healthRes.status === 404) {
-      healthRes = await fetch(`${baseUrl}/health`, { signal: controller.signal });
-    }
-    const healthJson = await healthRes.json();
-    const invRes = await fetch(`${baseUrl}/v1/ledger/invariants`, { signal: controller.signal });
-    const invJson = await invRes.json();
-    clearTimeout(timeout);
+    const [healthRes, invRes] = await Promise.all([
+      apiClient.fetchHealth(),
+      apiClient.fetchInvariants({ keyId: 'synthetic-read' }),
+    ]);
+    const healthJson = healthRes.data;
+    const invJson = invRes.data;
+    const mode = healthJson?.mode || 'unknown';
+    state.loopbackMode = mode;
 
-    pillEl.className = 'status-pill online';
-    pillText.textContent = `${new URL(baseUrl).host} · Connected`;
+    pillEl.className = healthRes.ok && invRes.ok ? 'status-pill online' : 'status-pill offline';
+    pillText.textContent = `${new URL(baseUrl).host} · ${mode}`;
     timeEl.textContent = formatTimeHMS(new Date());
-    msgEl.textContent = 'Connected to local Rust exchange-api.';
-    msgEl.className = 'inline-feedback ok';
-    outEl.textContent = JSON.stringify({ health: healthJson, invariants: invJson }, null, 2);
-    state.lastLoopbackStatus = 'online';
-    if (!silent) showToast('Loopback exchange-api polled successfully');
+    modeValEl.textContent = mode;
+
+    if (invRes.ok && invJson) {
+      auditCountEl.textContent = String(invJson.audit_event_count ?? '--');
+      outboxPendingEl.textContent = Object.prototype.hasOwnProperty.call(invJson, 'audit_outbox_pending')
+        ? String(invJson.audit_outbox_pending)
+        : 'n/a (synthetic)';
+      const ledgerOk = invJson.ledger?.conservation_holds !== false
+        && invJson.ledger?.non_negativity_holds !== false;
+      msgEl.textContent = `Signed probe OK (${invRes.keyId}) · mode=${mode} · ledger=${ledgerOk ? 'GREEN' : 'ALERT'} · chain=${invJson.audit_chain_valid ? 'VALID' : 'INVALID'}`;
+      msgEl.className = 'inline-feedback ok';
+      state.lastLoopbackStatus = 'online';
+      if (!silent) showToast(`Loopback exchange-api connected (${mode})`);
+    } else {
+      auditCountEl.textContent = '--';
+      outboxPendingEl.textContent = '--';
+      msgEl.textContent = `Health HTTP ${healthRes.status}, Invariants HTTP ${invRes.status}: ${invRes.error || 'auth failed'}`;
+      msgEl.className = 'inline-feedback err';
+      state.lastLoopbackStatus = 'error';
+      if (!silent) showToast(`Invariants probe failed (HTTP ${invRes.status})`, 'err');
+    }
+
+    outEl.textContent = JSON.stringify(
+      {
+        signing_key: invRes.keyId,
+        health_status: healthRes.status,
+        invariants_status: invRes.status,
+        health: healthJson,
+        invariants: invJson,
+      },
+      null,
+      2,
+    );
   } catch (err) {
-    clearTimeout(timeout);
+    state.loopbackMode = 'offline-sim';
     pillEl.className = 'status-pill offline';
     pillText.textContent = `${new URL(baseUrl).host} · Offline Sim`;
     timeEl.textContent = formatTimeHMS(new Date());
+    modeValEl.textContent = 'offline-sim';
+    auditCountEl.textContent = '--';
+    outboxPendingEl.textContent = '--';
     msgEl.textContent = 'Loopback API unreachable — running in offline in-browser simulation.';
     msgEl.className = 'inline-feedback';
     outEl.textContent = JSON.stringify(
       {
         mode: 'offline-in-browser-simulation',
         target: baseUrl,
-        note: 'Start local Rust lab with: cargo run -p exchange-api',
+        note: 'Start local Rust lab with: cargo run -p exchange-api (or GCEX_MODE=durable cargo run -p exchange-api)',
         detail: err.name === 'AbortError' ? 'Connection timed out' : err.message,
       },
       null,
@@ -1341,6 +1379,104 @@ async function pollLoopbackApi({ silent = false } = {}) {
     );
     state.lastLoopbackStatus = 'offline';
     if (!silent) showToast('Loopback API offline — using in-browser deterministic simulation', 'warn');
+  }
+}
+
+async function triggerAuditRelay() {
+  const inputEl = document.getElementById('api-url-input');
+  const msgEl = document.getElementById('api-validation-msg');
+  const outEl = document.getElementById('api-json-output');
+  const timeEl = document.getElementById('api-last-probe-time');
+
+  try {
+    apiClient.setBaseUrl(inputEl.value.trim());
+  } catch (err) {
+    msgEl.textContent = err.message;
+    msgEl.className = 'inline-feedback err';
+    showToast(err.message, 'err');
+    return;
+  }
+
+  try {
+    const res = await apiClient.relayAudit({ keyId: 'synthetic-trade' });
+    timeEl.textContent = formatTimeHMS(new Date());
+    if (res.status === 404) {
+      msgEl.textContent = 'POST /v1/audit/relay returned 404 — server is in synthetic mode (no Postgres outbox). Start with GCEX_MODE=durable.';
+      msgEl.className = 'inline-feedback';
+      showToast('Audit relay requires GCEX_MODE=durable', 'warn');
+    } else if (res.ok) {
+      msgEl.textContent = `Relay OK (${res.keyId}) · delivered=${String(res.data?.delivered)}`;
+      msgEl.className = 'inline-feedback ok';
+      showToast(`Audit outbox relay completed (delivered=${String(res.data?.delivered)})`);
+    } else {
+      msgEl.textContent = `Relay failed (HTTP ${res.status}): ${res.error}`;
+      msgEl.className = 'inline-feedback err';
+      showToast(`Audit relay failed: ${res.error}`, 'err');
+    }
+    outEl.textContent = JSON.stringify(
+      {
+        action: 'POST /v1/audit/relay',
+        mode: state.loopbackMode,
+        signing_key: res.keyId,
+        status: res.status,
+        response: res.data,
+      },
+      null,
+      2,
+    );
+    if (res.ok) {
+      await pollLoopbackApi({ silent: true });
+    }
+  } catch (err) {
+    msgEl.textContent = `Relay error: ${err.message}`;
+    msgEl.className = 'inline-feedback err';
+    showToast(`Loopback API unreachable: ${err.message}`, 'err');
+  }
+}
+
+function renderCustodyApiResult(label, resOrErr) {
+  const metaEl = document.getElementById('custody-api-meta');
+  const statusEl = document.getElementById('custody-api-status');
+  const outEl = document.getElementById('custody-api-json-output');
+
+  if (resOrErr instanceof Error) {
+    metaEl.textContent = `${label} · Error`;
+    statusEl.textContent = 'ERR';
+    statusEl.className = 'mono down';
+    outEl.textContent = JSON.stringify({ error: resOrErr.message }, null, 2);
+    return;
+  }
+
+  metaEl.textContent = `${resOrErr.method} ${label} · key=${resOrErr.keyId}`;
+  statusEl.textContent = `HTTP ${resOrErr.status}`;
+  statusEl.className = `mono ${resOrErr.ok ? 'up' : 'down'}`;
+  outEl.textContent = JSON.stringify(
+    {
+      mode: state.loopbackMode,
+      status: resOrErr.status,
+      key_id: resOrErr.keyId,
+      response: resOrErr.data,
+    },
+    null,
+    2,
+  );
+}
+
+async function runCustodyApiAction(label, fn) {
+  const urlInput = document.getElementById('api-url-input');
+  try {
+    apiClient.setBaseUrl(urlInput.value.trim());
+    const res = await fn();
+    renderCustodyApiResult(label, res);
+    showToast(
+      res.ok ? `${label} succeeded (HTTP ${res.status})` : `${label} rejected (HTTP ${res.status}): ${res.error}`,
+      res.ok ? 'ok' : 'err',
+    );
+    return res;
+  } catch (err) {
+    renderCustodyApiResult(label, err);
+    showToast(`${label} failed: ${err.message}`, 'err');
+    return null;
   }
 }
 
@@ -1719,7 +1855,56 @@ function bindEvents() {
     const row = e.target.closest('tr[data-intent-id]');
     if (!row) return;
     state.activeIntentId = row.dataset.intentId;
+    document.getElementById('api-wd-intent-id').value = row.dataset.intentId;
     renderCustodyView();
+  });
+
+  // View 2: Optional Loopback API signed custody actions
+  document.getElementById('custody-api-toggle').addEventListener('change', (e) => {
+    document.getElementById('custody-api-controls').classList.toggle('hidden', !e.target.checked);
+  });
+
+  document.getElementById('api-create-acct-btn').addEventListener('click', () => {
+    const accountId = document.getElementById('api-wd-account').value.trim();
+    const asset = document.getElementById('api-wd-asset').value.trim() || 'SYN_BTC';
+    runCustodyApiAction('/v1/accounts', () => apiClient.createAccount({ accountId, asset }));
+  });
+
+  document.getElementById('api-deposit-btn').addEventListener('click', () => {
+    const accountId = document.getElementById('api-wd-account').value.trim();
+    const asset = document.getElementById('api-wd-asset').value.trim() || 'SYN_BTC';
+    const amountAtomic = parseInt(document.getElementById('api-wd-deposit').value || '0', 10);
+    runCustodyApiAction('/v1/deposits', () =>
+      apiClient.deposit({ accountId, asset, amountAtomic }),
+    );
+  });
+
+  document.getElementById('api-req-wd-btn').addEventListener('click', async () => {
+    const draft = getBuilderIntentDraft();
+    const accountId = document.getElementById('api-wd-account').value.trim() || draft.accountId;
+    const asset = document.getElementById('api-wd-asset').value.trim() || draft.asset;
+    const intent = {
+      intentId: document.getElementById('api-wd-intent-id').value.trim() || draft.intentId,
+      accountId,
+      asset,
+      amountAtomic: draft.amountAtomic,
+      destination: draft.destination,
+      nonce: draft.nonce,
+    };
+    const res = await runCustodyApiAction('/v1/withdrawals', () =>
+      apiClient.requestWithdrawal({ intent }),
+    );
+    if (res?.ok && res.data?.intent_id) {
+      document.getElementById('api-wd-intent-id').value = res.data.intent_id;
+    }
+  });
+
+  document.getElementById('api-approve-wd-btn').addEventListener('click', () => {
+    const intentId = document.getElementById('api-wd-intent-id').value.trim() || getBuilderIntentDraft().intentId;
+    const approver = document.getElementById('api-wd-approver').value;
+    runCustodyApiAction(`/v1/withdrawals/${intentId}/approve`, () =>
+      apiClient.approveWithdrawal(intentId, { approver }),
+    );
   });
 
   // View 3: Ledger, AuditBus & Loopback API
@@ -1750,6 +1935,10 @@ function bindEvents() {
 
   document.getElementById('api-poll-btn').addEventListener('click', () => {
     pollLoopbackApi({ silent: false });
+  });
+
+  document.getElementById('api-relay-btn').addEventListener('click', () => {
+    triggerAuditRelay();
   });
 
   document.getElementById('api-autopoll-btn').addEventListener('click', (e) => {

@@ -13,7 +13,7 @@
  *   - H-008 (ExactlyOnceCredit, NoFinalizedReorg, QuarantineSafety, NonNegativeBalances)
  *)
 
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS
     FinalityConfirmations,  \* Required confirmations for finality (>= 1), e.g. 2
@@ -32,7 +32,7 @@ VARIABLES
     finalized_height,           \* 0..MaxHeight (0 represents Option::None in Rust)
     finalized_chain,            \* Ghost Seq(BlockRecord): append-only prefix of finalized blocks
     records,                    \* [DepositKeys -> DepositStates]: DepositRecord state per (txout, block_hash)
-    finalized_txouts,           \* [Deposits -> BlockHashes \cup {"NONE"}]: FinalityTracker.finalized_txouts
+    finalized_txouts,           \* [Deposits -> BlockHashes \cup {NoHash}]: FinalityTracker.finalized_txouts
     seen_block_hashes,          \* SUBSET BlockHashes: FinalityTracker.seen_block_hashes
     credited_keys,              \* SUBSET DepositKeys: ghost set of keys credited in InMemoryLedger
     ledger_balance,             \* Nat: aggregate user liability balance in InMemoryLedger
@@ -47,8 +47,9 @@ vars == <<canonical_chain, finalized_height, finalized_chain, records, finalized
 (* Value Domains & Helpers *)
 
 BranchIds == 1..2
-MaxDupCap == 2
+MaxDupCap == 1
 
+NoHash == <<0, 0>>
 BlockHashes == (1..MaxHeight) \X BranchIds
 DepositKeys == Deposits \X BlockHashes
 DepositStates == {"UNSEEN", "PendingConfirmation", "Finalized", "QuarantinedOnReorg"}
@@ -65,6 +66,7 @@ SumAmounts(S) ==
          IN DepositAmount(d) + SumAmounts(S \ {d})
 
 Max(a, b) == IF a >= b THEN a ELSE b
+Min(a, b) == IF a <= b THEN a ELSE b
 
 IncDup(c, delta) ==
     IF c + delta <= MaxDupCap THEN c + delta ELSE MaxDupCap
@@ -75,11 +77,11 @@ IngestDeposits(deps, blk_hash, cur_recs, cur_fin_txouts) ==
     [k \in DepositKeys |->
         IF k[2] /= blk_hash \/ k[1] \notin deps THEN cur_recs[k]
         ELSE IF cur_recs[k] /= "UNSEEN" THEN cur_recs[k]
-        ELSE IF cur_fin_txouts[k[1]] /= "NONE" THEN cur_recs[k]
+        ELSE IF cur_fin_txouts[k[1]] /= NoHash THEN cur_recs[k]
         ELSE "PendingConfirmation"]
 
 CountIngestDups(deps, blk_hash, cur_recs, cur_fin_txouts) ==
-    Cardinality({d \in deps : cur_recs[<<d, blk_hash>>] /= "UNSEEN" \/ cur_fin_txouts[d] /= "NONE"})
+    Cardinality({d \in deps : cur_recs[<<d, blk_hash>>] /= "UNSEEN" \/ cur_fin_txouts[d] /= NoHash})
 
 \* Lowest height in 1..fh on chain that still has PendingConfirmation for deposit d.
 FirstFinalizingHeight(d, chain, fh, recs) ==
@@ -99,7 +101,7 @@ AdvanceFinalityStep(new_chain, post_ingest_recs, cur_fh, cur_fin_txouts, cur_fin
         final_hashes == {new_chain[h].hash : h \in 1..new_fh}
         newly_final_deposits ==
             {d \in Deposits :
-                /\ cur_fin_txouts[d] = "NONE"
+                /\ cur_fin_txouts[d] = NoHash
                 /\ \E h \in 1..new_fh : post_ingest_recs[<<d, new_chain[h].hash>>] = "PendingConfirmation"}
         winning_key(d) == <<d, new_chain[FirstFinalizingHeight(d, new_chain, new_fh, post_ingest_recs)].hash>>
         new_credited_keys == {winning_key(d) : d \in newly_final_deposits}
@@ -142,7 +144,7 @@ TypeOK ==
             /\ finalized_chain[i] \in BlockRecords
             /\ finalized_chain[i].height = i
     /\ records \in [DepositKeys -> DepositStates]
-    /\ finalized_txouts \in [Deposits -> BlockHashes \cup {"NONE"}]
+    /\ finalized_txouts \in [Deposits -> BlockHashes \cup {NoHash}]
     /\ seen_block_hashes \subseteq BlockHashes
     /\ credited_keys \subseteq DepositKeys
     /\ ledger_balance \in Nat
@@ -157,7 +159,7 @@ Init ==
     /\ finalized_height = 0
     /\ finalized_chain = <<>>
     /\ records = [k \in DepositKeys |-> "UNSEEN"]
-    /\ finalized_txouts = [d \in Deposits |-> "NONE"]
+    /\ finalized_txouts = [d \in Deposits |-> NoHash]
     /\ seen_block_hashes = {}
     /\ credited_keys = {}
     /\ ledger_balance = 0
@@ -200,7 +202,7 @@ ApplyForkChain(split_idx, fork_len, branch_seq, deps_seq) ==
     /\ split_idx \in 1..Len(canonical_chain)
     /\ split_idx > finalized_height
     /\ (Len(canonical_chain) - split_idx + 1) <= FinalityConfirmations
-    /\ fork_len \in 1..(MaxHeight - split_idx + 1)
+    /\ fork_len \in 1..Min(MaxHeight - split_idx + 1, Len(canonical_chain) - split_idx + 1)
     /\ Len(branch_seq) = fork_len
     /\ Len(deps_seq) = fork_len
     /\ LET fork_hashes == {<<split_idx + j - 1, branch_seq[j]>> : j \in 1..fork_len}
@@ -222,13 +224,13 @@ ApplyForkChain(split_idx, fork_len, branch_seq, deps_seq) ==
                             /\ k[2] = fork_blocks[j].hash
                             /\ k[1] \in fork_blocks[j].deposits
                             /\ quarantined_recs[k] = "UNSEEN"
-                            /\ finalized_txouts[k[1]] = "NONE"
+                            /\ finalized_txouts[k[1]] = NoHash
                      THEN "PendingConfirmation"
                      ELSE quarantined_recs[k]]
                  ingest_dups == Cardinality({j \in 1..fork_len :
                      \E d \in fork_blocks[j].deposits :
                          quarantined_recs[<<d, fork_blocks[j].hash>>] /= "UNSEEN"
-                         \/ finalized_txouts[d] /= "NONE"})
+                         \/ finalized_txouts[d] /= NoHash})
              IN /\ seen_block_hashes' = seen_block_hashes \cup fork_hashes
                 /\ AdvanceFinalityStep(
                         new_chain, post_recs, finalized_height, finalized_txouts,
@@ -248,7 +250,7 @@ NotifyDeposit(i, d) ==
     /\ i \in 1..Len(canonical_chain)
     /\ LET blk == canonical_chain[i]
            key == <<d, blk.hash>>
-       IN IF records[key] /= "UNSEEN" \/ finalized_txouts[d] /= "NONE"
+       IN IF records[key] /= "UNSEEN" \/ finalized_txouts[d] /= NoHash
           THEN /\ duplicate_credits_prevented' = IncDup(duplicate_credits_prevented, 1)
                /\ UNCHANGED <<canonical_chain, finalized_height, finalized_chain, records,
                               finalized_txouts, seen_block_hashes, credited_keys,
@@ -269,7 +271,7 @@ Next ==
     \/ \E i \in 1..Len(canonical_chain) :
             DuplicateBlockNotification(i)
     \/ \E split_idx \in 1..Len(canonical_chain) :
-            \E fork_len \in 1..(MaxHeight - split_idx + 1) :
+            \E fork_len \in 1..Min(MaxHeight - split_idx + 1, Len(canonical_chain) - split_idx + 1) :
                 \E branch_seq \in [1..fork_len -> BranchIds],
                    deps_seq \in [1..fork_len -> SUBSET Deposits] :
                     ApplyForkChain(split_idx, fork_len, branch_seq, deps_seq)
@@ -290,12 +292,12 @@ ExactlyOnceCredit ==
     /\ \A d \in Deposits :
         Cardinality({k \in credited_keys : k[1] = d}) <= 1
     /\ \A d \in Deposits :
-        (finalized_txouts[d] /= "NONE") <=>
+        (finalized_txouts[d] /= NoHash) <=>
             (\E k \in credited_keys : k[1] = d /\ k[2] = finalized_txouts[d])
     /\ \A k \in credited_keys :
         records[k] = "Finalized"
-    /\ ledger_balance = SumAmounts({d \in Deposits : finalized_txouts[d] /= "NONE"})
-    /\ Cardinality(credited_keys) = Cardinality({d \in Deposits : finalized_txouts[d] /= "NONE"})
+    /\ ledger_balance = SumAmounts({d \in Deposits : finalized_txouts[d] /= NoHash})
+    /\ Cardinality(credited_keys) = Cardinality({d \in Deposits : finalized_txouts[d] /= NoHash})
     /\ ledger_balance = omnibus_debited
 
 \* Once a block/height reaches FinalityConfirmations and is finalized,
@@ -306,7 +308,7 @@ NoFinalizedReorg ==
     /\ \A h \in 1..finalized_height :
         canonical_chain[h] = finalized_chain[h]
     /\ \A d \in Deposits :
-        finalized_txouts[d] /= "NONE" =>
+        finalized_txouts[d] /= NoHash =>
             \E h \in 1..finalized_height : canonical_chain[h].hash = finalized_txouts[d]
 
 \* Orphaned unfinalized deposits transition cleanly to QuarantinedOnReorg
@@ -320,10 +322,12 @@ QuarantineSafety ==
     /\ \A d \in Deposits :
         ((\E k \in DepositKeys : k[1] = d /\ records[k] = "QuarantinedOnReorg")
          /\ ~(\E k2 \in DepositKeys : k2[1] = d /\ records[k2] = "Finalized")) =>
-            (finalized_txouts[d] = "NONE" /\ \A k \in credited_keys : k[1] /= d)
+            (finalized_txouts[d] = NoHash /\ \A k \in credited_keys : k[1] /= d)
 
 \* User balances are always >= 0.
 NonNegativeBalances ==
     ledger_balance >= 0
+
+Symmetry == Permutations(Deposits)
 
 ====

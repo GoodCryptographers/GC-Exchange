@@ -22,17 +22,36 @@ import {
   validateLoopbackUrl,
   withdrawalDigestHex,
 } from '../js/engine.js';
+import {
+  CANONICAL_DOMAIN_PREFIX,
+  HEADER_KEY_ID,
+  HEADER_NONCE,
+  HEADER_SIGNATURE,
+  HEADER_TIMESTAMP_MS,
+  LoopbackApiClient,
+  SYNTHETIC_LAB_KEYS,
+  buildCanonicalSigningString,
+  buildSignedHeaders,
+  canonicalizeQuery,
+  deriveEd25519PublicKeyFromSeed,
+  ed25519Pkcs8FromSeed,
+  getSyntheticLabSeed,
+  importEd25519SigningKey,
+  signCanonicalRequest,
+  validateLoopbackUrl as validateApiLoopbackUrl,
+  verifyCanonicalRequest,
+} from '../js/api_client.js';
 
 let passed = 0;
 
-function test(name, fn) {
-  fn();
+async function test(name, fn) {
+  await fn();
   passed += 1;
   console.log(`PASS: ${name}`);
 }
 
 // 1. Synchronous Pure-JS SHA-256 parity with Node crypto
-test('Pure-JS SHA-256 matches Node crypto across vectors', () => {
+await test('Pure-JS SHA-256 matches Node crypto across vectors', () => {
   const vectors = [
     '',
     'abc',
@@ -47,7 +66,7 @@ test('Pure-JS SHA-256 matches Node crypto across vectors', () => {
 });
 
 // 2. Zero-dust BigInt matching & 17 bps fee conservation across multi-fill matches
-test('Zero-dust BigInt matching & 17 bps fee conservation across multi-fill matches', () => {
+await test('Zero-dust BigInt matching & 17 bps fee conservation across multi-fill matches', () => {
   const engine = new MatchingEngine({ feeBps: DEFAULT_FEE_BPS });
   engine.depositBase('maker_a', 50_000n, 'dep-ma-base');
   engine.depositBase('maker_b', 50_000n, 'dep-mb-base');
@@ -127,7 +146,7 @@ test('Zero-dust BigInt matching & 17 bps fee conservation across multi-fill matc
 });
 
 // 3. Self-trade prevention (CancelResting vs RejectTaker)
-test('Self-trade prevention CancelResting vs RejectTaker', () => {
+await test('Self-trade prevention CancelResting vs RejectTaker', () => {
   const engine = new MatchingEngine({ feeBps: DEFAULT_FEE_BPS });
   engine.depositBase('alice', 100_000n, 'dep-a-base');
   engine.depositQuote('alice', 100_000_000_000n, 'dep-a-quote');
@@ -190,7 +209,7 @@ test('Self-trade prevention CancelResting vs RejectTaker', () => {
 });
 
 // 4. Escrow lock + 2-of-3 FROST consume-on-sign + allowlist/velocity/unfunded rollback
-test('FROST 2-of-3 custody ceremony, anti-reuse, allowlist, velocity cap & unfunded rollback', () => {
+await test('FROST 2-of-3 custody ceremony, anti-reuse, allowlist, velocity cap & unfunded rollback', () => {
   const auditBus = new AuditBus();
   const engine = new MatchingEngine({ feeBps: DEFAULT_FEE_BPS, auditBus });
   engine.depositBase('trader_01', 20_000n, 'dep-t1-base');
@@ -303,7 +322,7 @@ test('FROST 2-of-3 custody ceremony, anti-reuse, allowlist, velocity cap & unfun
 });
 
 // 5. Deterministic SHA-256 AuditBus verification & tamper detection
-test('Deterministic SHA-256 AuditBus verification and tamper detection', () => {
+await test('Deterministic SHA-256 AuditBus verification and tamper detection', () => {
   const bus = new AuditBus();
   bus.append('corr-1', 'ORDER_SUBMITTED', { orderId: 'o1', qty: 100n });
   bus.append('corr-2', 'MATCH_FILL_SETTLED', { fillSeq: 1, fee: 17n });
@@ -326,13 +345,169 @@ test('Deterministic SHA-256 AuditBus verification and tamper detection', () => {
 });
 
 // 6. Loopback URL guard rejects non-loopback hosts
-test('Loopback URL guard accepts loopback and rejects remote hosts', () => {
+await test('Loopback URL guard accepts loopback and rejects remote hosts', () => {
   assert.equal(validateLoopbackUrl('http://127.0.0.1:8088/'), 'http://127.0.0.1:8088');
   assert.equal(validateLoopbackUrl('http://localhost:8088'), 'http://localhost:8088');
   assert.equal(validateLoopbackUrl('http://[::1]:8088'), 'http://[::1]:8088');
+  assert.equal(validateApiLoopbackUrl('http://127.0.0.1:8088/'), 'http://127.0.0.1:8088');
+  assert.equal(validateApiLoopbackUrl('http://localhost:8088'), 'http://localhost:8088');
+  assert.equal(validateApiLoopbackUrl('http://[::1]:8088'), 'http://[::1]:8088');
   assert.throws(() => validateLoopbackUrl('http://0.0.0.0:8088'));
   assert.throws(() => validateLoopbackUrl('https://evil.example.com'));
   assert.throws(() => validateLoopbackUrl('http://192.168.1.42:8088'));
+  assert.throws(() => validateApiLoopbackUrl('https://evil.example.com'));
+  assert.throws(() => new LoopbackApiClient({ baseUrl: 'https://evil.example.com' }));
+});
+
+// 7. Canonical auth payload formatting matches exchange-api auth.rs verbatim
+await test('Canonical auth payload & query sorting match auth.rs verbatim', () => {
+  assert.equal(canonicalizeQuery(''), '');
+  assert.equal(canonicalizeQuery('?b=2&a=1&flag'), 'a=1&b=2&flag');
+  assert.equal(canonicalizeQuery('a=2&a&a=1'), 'a&a=1&a=2');
+
+  const body = '{"account_id":"lab_user_01","asset":"SYN_BTC"}';
+  const expectedBodyHash = createHash('sha256').update(body, 'utf8').digest('hex');
+  const canonical = buildCanonicalSigningString({
+    keyId: 'synthetic-trade',
+    method: 'post',
+    path: '/v1/accounts',
+    query: '?z=9&a=1',
+    body,
+    timestampMs: 1700000000000,
+    nonce: 'nonce-abc',
+  });
+  assert.equal(
+    canonical,
+    `${CANONICAL_DOMAIN_PREFIX}\nsynthetic-trade\nPOST\n/v1/accounts\na=1&z=9\n${expectedBodyHash}\n1700000000000\nnonce-abc`,
+  );
+
+  const emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  const emptyCanonical = buildCanonicalSigningString({
+    keyId: 'synthetic-read',
+    method: 'GET',
+    path: '/v1/ledger/invariants',
+    query: '',
+    body: '',
+    timestampMs: 1700000000123,
+    nonce: 'n1',
+  });
+  assert.equal(
+    emptyCanonical,
+    `${CANONICAL_DOMAIN_PREFIX}\nsynthetic-read\nGET\n/v1/ledger/invariants\n\n${emptyHash}\n1700000000123\nn1`,
+  );
+});
+
+// 8. Ed25519 PKCS#8 seed import, signing, and verification round-trip
+await test('Ed25519 PKCS#8 seed import, signing, and verification round-trip', async () => {
+  for (const keyId of Object.keys(SYNTHETIC_LAB_KEYS)) {
+    const seed = getSyntheticLabSeed(keyId);
+    const pkcs8 = ed25519Pkcs8FromSeed(seed);
+    assert.equal(pkcs8.length, 48);
+
+    const signingKey = await importEd25519SigningKey(seed);
+    const publicKey = await deriveEd25519PublicKeyFromSeed(seed);
+
+    const params = {
+      keyId,
+      method: 'POST',
+      path: '/v1/withdrawals',
+      query: 'b=2&a=1',
+      body: '{"test":true}',
+      timestampMs: 1700000000456,
+      nonce: `test-${keyId}`,
+    };
+    const sigHex = await signCanonicalRequest({ signingKey, ...params });
+    assert.equal(sigHex.length, 128);
+    assert.match(sigHex, /^[0-9a-f]{128}$/);
+
+    const valid = await verifyCanonicalRequest({ publicKey, signatureHex: sigHex, ...params });
+    assert.equal(valid, true);
+
+    const tamperedBody = await verifyCanonicalRequest({
+      publicKey,
+      signatureHex: sigHex,
+      ...params,
+      body: '{"test":false}',
+    });
+    assert.equal(tamperedBody, false);
+
+    const wrongKeyId = await verifyCanonicalRequest({
+      publicKey,
+      signatureHex: sigHex,
+      ...params,
+      keyId: 'wrong-key',
+    });
+    assert.equal(wrongKeyId, false);
+  }
+});
+
+// 9. Signed header generation & LoopbackApiClient requests
+await test('Signed header generation & LoopbackApiClient request wiring', async () => {
+  const headers = await buildSignedHeaders({
+    keyId: 'synthetic-read',
+    method: 'GET',
+    path: '/v1/ledger/invariants',
+    timestampMs: 1700000000789,
+    nonce: 'hdr-nonce-1',
+  });
+  assert.equal(headers[HEADER_KEY_ID], 'synthetic-read');
+  assert.equal(headers[HEADER_TIMESTAMP_MS], '1700000000789');
+  assert.equal(headers[HEADER_NONCE], 'hdr-nonce-1');
+  assert.match(headers[HEADER_SIGNATURE], /^[0-9a-f]{128}$/);
+
+  const pubKey = await deriveEd25519PublicKeyFromSeed(getSyntheticLabSeed('synthetic-read'));
+  assert.equal(
+    await verifyCanonicalRequest({
+      publicKey: pubKey,
+      signatureHex: headers[HEADER_SIGNATURE],
+      keyId: 'synthetic-read',
+      method: 'GET',
+      path: '/v1/ledger/invariants',
+      timestampMs: 1700000000789,
+      nonce: 'hdr-nonce-1',
+    }),
+    true,
+  );
+
+  const calls = [];
+  const client = new LoopbackApiClient({
+    baseUrl: 'http://127.0.0.1:8088',
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+
+  await client.fetchHealth();
+  await client.fetchInvariants();
+  await client.createAccount({ accountId: 'lab_user_01', asset: 'SYN_BTC' });
+  await client.deposit({ accountId: 'lab_user_01', asset: 'SYN_BTC', amountAtomic: 500000 });
+  await client.requestWithdrawal({
+    intent: {
+      intentId: 'wd-1',
+      accountId: 'lab_user_01',
+      asset: 'SYN_BTC',
+      amountAtomic: 200000n,
+      destination: 'syn_cold_vault_01',
+      nonce: 1n,
+    },
+  });
+  await client.approveWithdrawal('wd-1', { approver: 'ops_alice' });
+  await client.relayAudit();
+
+  assert.equal(calls.length, 7);
+  assert.equal(calls[0].url, 'http://127.0.0.1:8088/health');
+  assert.equal(calls[1].init.headers[HEADER_KEY_ID], 'synthetic-read');
+  assert.equal(calls[2].init.headers[HEADER_KEY_ID], 'synthetic-trade');
+  assert.equal(calls[3].init.headers[HEADER_KEY_ID], 'synthetic-trade');
+  assert.equal(calls[4].init.headers[HEADER_KEY_ID], 'synthetic-withdraw');
+  assert.equal(calls[5].url, 'http://127.0.0.1:8088/v1/withdrawals/wd-1/approve');
+  assert.equal(calls[5].init.headers[HEADER_KEY_ID], 'synthetic-withdraw');
+  assert.equal(calls[6].url, 'http://127.0.0.1:8088/v1/audit/relay');
+  assert.equal(calls[6].init.headers[HEADER_KEY_ID], 'synthetic-trade');
 });
 
 console.log(`\nAll ${passed} GC-EXCHANGE Web Engine verification checks passed.`);

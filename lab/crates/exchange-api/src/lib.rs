@@ -100,7 +100,7 @@ pub fn build_authenticated_router(state: AppState, auth_guard: ApiAuthGuard) -> 
         ));
 
     Router::new()
-        .route("/health", get(health))
+        .route("/health", get(health).options(testnet_preflight))
         .route(
             "/v1/testnet/status",
             get(binance::status).options(testnet_preflight),
@@ -117,6 +117,21 @@ pub fn build_authenticated_router(state: AppState, auth_guard: ApiAuthGuard) -> 
             "/v1/testnet/orders",
             post(binance::place_order).options(testnet_preflight),
         )
+        .route(
+            "/v1/ledger/invariants",
+            axum::routing::options(testnet_preflight),
+        )
+        .route("/v1/accounts", axum::routing::options(testnet_preflight))
+        .route("/v1/deposits", axum::routing::options(testnet_preflight))
+        .route("/v1/transfers", axum::routing::options(testnet_preflight))
+        .route(
+            "/v1/withdrawals",
+            axum::routing::options(testnet_preflight),
+        )
+        .route(
+            "/v1/withdrawals/{intent_id}/approve",
+            axum::routing::options(testnet_preflight),
+        )
         .merge(read_routes)
         .merge(trade_routes)
         .merge(withdraw_routes)
@@ -125,6 +140,8 @@ pub fn build_authenticated_router(state: AppState, auth_guard: ApiAuthGuard) -> 
 }
 
 const LOCAL_WEB_ORIGINS: [&str; 2] = ["http://localhost:4173", "http://127.0.0.1:4173"];
+const ALLOWED_CORS_HEADERS: &str =
+    "content-type, x-gcex-key-id, x-gcex-timestamp-ms, x-gcex-nonce, x-gcex-signature";
 
 async fn testnet_preflight() -> StatusCode {
     StatusCode::NO_CONTENT
@@ -144,9 +161,15 @@ async fn local_web_cors(request: Request, next: middleware::Next) -> Response {
         next.run(request).await
     };
 
+    response
+        .headers_mut()
+        .append(header::VARY, HeaderValue::from_static("Origin"));
+
     if let Some(origin) = origin {
         if let Ok(value) = HeaderValue::from_str(&origin) {
-            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            response
+                .headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
         }
         response.headers_mut().insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -154,11 +177,8 @@ async fn local_web_cors(request: Request, next: middleware::Next) -> Response {
         );
         response.headers_mut().insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("content-type"),
+            HeaderValue::from_static(ALLOWED_CORS_HEADERS),
         );
-        response
-            .headers_mut()
-            .append(header::VARY, HeaderValue::from_static("Origin"));
     }
     response
 }
@@ -1063,6 +1083,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cors_preflight_allows_loopback_auth_headers_and_omits_non_loopback_origin() {
+        let state = AppState::new_synthetic(default_policy(), 20261214);
+        let (guard, _, _, _) = make_guard_and_keys();
+        let app = build_authenticated_router(state, guard);
+
+        for (uri, method) in [
+            ("/health", "GET"),
+            ("/v1/ledger/invariants", "GET"),
+            ("/v1/accounts", "POST"),
+            ("/v1/deposits", "POST"),
+            ("/v1/transfers", "POST"),
+            ("/v1/withdrawals", "POST"),
+            ("/v1/withdrawals/wd-1/approve", "POST"),
+            ("/v1/audit/relay", "POST"),
+        ] {
+            let allowed = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("OPTIONS")
+                        .uri(uri)
+                        .header("origin", "http://127.0.0.1:4173")
+                        .header("access-control-request-method", method)
+                        .header(
+                            "access-control-request-headers",
+                            "content-type, x-gcex-key-id, x-gcex-timestamp-ms, x-gcex-nonce, x-gcex-signature",
+                        )
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(allowed.status(), StatusCode::NO_CONTENT, "uri={uri}");
+            assert_eq!(
+                allowed
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|v| v.to_str().ok()),
+                Some("http://127.0.0.1:4173"),
+                "uri={uri}"
+            );
+            assert_eq!(
+                allowed
+                    .headers()
+                    .get("access-control-allow-methods")
+                    .and_then(|v| v.to_str().ok()),
+                Some("GET, POST, OPTIONS"),
+                "uri={uri}"
+            );
+            let allow_headers = allowed
+                .headers()
+                .get("access-control-allow-headers")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            for expected in [
+                "content-type",
+                "x-gcex-key-id",
+                "x-gcex-timestamp-ms",
+                "x-gcex-nonce",
+                "x-gcex-signature",
+            ] {
+                assert!(
+                    allow_headers.contains(expected),
+                    "uri={uri} missing {expected} in {allow_headers}"
+                );
+            }
+
+            let rejected = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("OPTIONS")
+                        .uri(uri)
+                        .header("origin", "https://evil.example")
+                        .header("access-control-request-method", method)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                rejected
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .is_none(),
+                "uri={uri} must omit allow-origin for non-loopback origin"
+            );
+        }
+
+        // Auth enforcement remains active on GET/POST even with an allowed loopback Origin.
+        for (uri, method) in [("/v1/ledger/invariants", "GET"), ("/v1/withdrawals", "POST")] {
+            let unauth = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("origin", "http://127.0.0.1:4173")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED, "uri={uri}");
+            assert_eq!(
+                unauth
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|v| v.to_str().ok()),
+                Some("http://127.0.0.1:4173"),
+                "uri={uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn failed_withdrawal_escrow_rolls_back_policy_and_allows_retry_after_funding() {
         let mut policy_cfg = default_policy();
         policy_cfg.velocity_cap_atomic = 600_000;
@@ -1281,11 +1418,21 @@ pub fn build_durable_authenticated_router(
         ));
 
     Router::new()
-        .route("/health", get(durable_health))
+        .route("/health", get(durable_health).options(testnet_preflight))
         .route("/v1/testnet/status", get(binance::status).options(testnet_preflight))
         .route("/v1/testnet/market", get(binance::market).options(testnet_preflight))
         .route("/v1/testnet/account", get(binance::account).options(testnet_preflight))
         .route("/v1/testnet/orders", post(binance::place_order).options(testnet_preflight))
+        .route("/v1/ledger/invariants", axum::routing::options(testnet_preflight))
+        .route("/v1/accounts", axum::routing::options(testnet_preflight))
+        .route("/v1/deposits", axum::routing::options(testnet_preflight))
+        .route("/v1/transfers", axum::routing::options(testnet_preflight))
+        .route("/v1/withdrawals", axum::routing::options(testnet_preflight))
+        .route(
+            "/v1/withdrawals/{intent_id}/approve",
+            axum::routing::options(testnet_preflight),
+        )
+        .route("/v1/audit/relay", axum::routing::options(testnet_preflight))
         .merge(read_routes)
         .merge(trade_routes)
         .merge(withdraw_routes)
