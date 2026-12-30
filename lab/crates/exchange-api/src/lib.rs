@@ -531,6 +531,524 @@ async fn ledger_invariants(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
+#[derive(Clone)]
+pub struct DurableAppState {
+    pub ledger: Arc<PostgresLedger>,
+    pub outbox: Arc<PostgresAuditOutbox>,
+    pub redis_audit: Arc<RedisAuditBus>,
+    pub policy_config: PolicyConfig,
+    pub policy: Arc<Mutex<SigningPolicyEngine>>,
+    pub frost: Arc<Mutex<FrostCustodyCluster>>,
+}
+
+impl DurableAppState {
+    pub async fn new(
+        database_url: &str,
+        redis_url: &str,
+        redis_stream_key: &str,
+        policy_config: PolicyConfig,
+        frost_seed: u64,
+    ) -> Result<Self, String> {
+        let pool = PgPool::connect(database_url)
+            .await
+            .map_err(|e| format!("PostgreSQL connect failed: {e}"))?;
+        let ledger = Arc::new(PostgresLedger::new(pool.clone()));
+        ledger
+            .run_migrations()
+            .await
+            .map_err(|e| format!("PostgreSQL migrations failed: {e}"))?;
+
+        ledger
+            .ensure_account("sys_omnibus_SYN_BTC", "SYN_BTC", AccountKind::SystemOmnibus)
+            .await
+            .map_err(|e| format!("seed omnibus account failed: {e}"))?;
+        ledger
+            .ensure_account("escrow_withdraw_SYN_BTC", "SYN_BTC", AccountKind::Escrow)
+            .await
+            .map_err(|e| format!("seed escrow account failed: {e}"))?;
+
+        let redis_audit = Arc::new(
+            RedisAuditBus::new(redis_url, redis_stream_key)
+                .map_err(|e| format!("Redis audit setup failed: {e}"))?,
+        );
+        redis_audit
+            .recover_from_stream()
+            .await
+            .map_err(|e| format!("Redis audit recovery failed: {e}"))?;
+
+        let cluster = FrostCustodyCluster::new_dkg(2, 3, frost_seed)
+            .map_err(|e| format!("FROST setup failed: {e}"))?;
+
+        Ok(Self {
+            ledger,
+            outbox: Arc::new(PostgresAuditOutbox::new(pool)),
+            redis_audit,
+            policy_config: policy_config.clone(),
+            policy: Arc::new(Mutex::new(SigningPolicyEngine::new(policy_config))),
+            frost: Arc::new(Mutex::new(cluster)),
+        })
+    }
+}
+
+/// Builds the durable exchange API router protected by Ed25519 request signatures and scoped keys (`H-007`).
+pub fn build_durable_authenticated_router(
+    state: DurableAppState,
+    auth_guard: ApiAuthGuard,
+) -> Router {
+    let read_routes = Router::new()
+        .route("/v1/ledger/invariants", get(durable_ledger_invariants))
+        .route_layer(middleware::from_fn_with_state(
+            (auth_guard.clone(), ApiScope::Read),
+            require_scope_middleware,
+        ));
+
+    let trade_routes = Router::new()
+        .route("/v1/accounts", post(durable_create_account))
+        .route("/v1/deposits", post(durable_deposit))
+        .route("/v1/transfers", post(durable_transfer))
+        .route("/v1/audit/relay", post(durable_relay_audit))
+        .route_layer(middleware::from_fn_with_state(
+            (auth_guard.clone(), ApiScope::Trade),
+            require_scope_middleware,
+        ));
+
+    let withdraw_routes = Router::new()
+        .route("/v1/withdrawals", post(durable_request_withdrawal))
+        .route(
+            "/v1/withdrawals/{intent_id}/approve",
+            post(durable_approve_withdrawal),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            (auth_guard, ApiScope::Withdraw),
+            require_scope_middleware,
+        ));
+
+    Router::new()
+        .route("/health", get(durable_health).options(testnet_preflight))
+        .route("/v1/testnet/status", get(binance::status).options(testnet_preflight))
+        .route("/v1/testnet/market", get(binance::market).options(testnet_preflight))
+        .route("/v1/testnet/account", get(binance::account).options(testnet_preflight))
+        .route("/v1/testnet/orders", post(binance::place_order).options(testnet_preflight))
+        .route("/v1/ledger/invariants", axum::routing::options(testnet_preflight))
+        .route("/v1/accounts", axum::routing::options(testnet_preflight))
+        .route("/v1/deposits", axum::routing::options(testnet_preflight))
+        .route("/v1/transfers", axum::routing::options(testnet_preflight))
+        .route("/v1/withdrawals", axum::routing::options(testnet_preflight))
+        .route(
+            "/v1/withdrawals/{intent_id}/approve",
+            axum::routing::options(testnet_preflight),
+        )
+        .route("/v1/audit/relay", axum::routing::options(testnet_preflight))
+        .merge(read_routes)
+        .merge(trade_routes)
+        .merge(withdraw_routes)
+        .layer(middleware::from_fn(local_web_cors))
+        .with_state(state)
+}
+
+async fn durable_health() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "status": "ok", "mode": "durable-postgres-redis" })),
+    )
+}
+
+async fn durable_create_account(
+    State(state): State<DurableAppState>,
+    Json(req): Json<CreateAccountReq>,
+) -> impl IntoResponse {
+    match state
+        .ledger
+        .create_account_with_audit(
+            &req.account_id,
+            &req.asset,
+            AccountKind::UserLiability,
+            &req.account_id,
+        )
+        .await
+    {
+        Ok(account) => (StatusCode::CREATED, Json(serde_json::json!(account))),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        ),
+    }
+}
+
+async fn durable_deposit(
+    State(state): State<DurableAppState>,
+    Json(req): Json<DepositReq>,
+) -> impl IntoResponse {
+    if req.amount_atomic <= 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "deposit amount must be positive" })),
+        );
+    }
+    let omnibus = format!("sys_omnibus_{}", req.asset);
+    match state
+        .ledger
+        .post_entry_with_audit(
+            &req.idempotency_key,
+            &req.correlation_id,
+            "durable synthetic deposit",
+            vec![
+                Posting {
+                    account_id: omnibus,
+                    amount_atomic: -i128::from(req.amount_atomic),
+                },
+                Posting {
+                    account_id: req.account_id,
+                    amount_atomic: i128::from(req.amount_atomic),
+                },
+            ],
+            "DEPOSIT_POSTED",
+        )
+        .await
+    {
+        Ok(entry) => (StatusCode::OK, Json(serde_json::json!(entry))),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        ),
+    }
+}
+
+async fn durable_transfer(
+    State(state): State<DurableAppState>,
+    Json(req): Json<TransferReq>,
+) -> impl IntoResponse {
+    if req.amount_atomic <= 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "transfer amount must be positive" })),
+        );
+    }
+    match state
+        .ledger
+        .post_entry_with_audit(
+            &req.idempotency_key,
+            &req.correlation_id,
+            "durable synthetic internal transfer",
+            vec![
+                Posting {
+                    account_id: req.from_account,
+                    amount_atomic: -i128::from(req.amount_atomic),
+                },
+                Posting {
+                    account_id: req.to_account,
+                    amount_atomic: i128::from(req.amount_atomic),
+                },
+            ],
+            "TRANSFER_POSTED",
+        )
+        .await
+    {
+        Ok(entry) => (StatusCode::OK, Json(serde_json::json!(entry))),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        ),
+    }
+}
+
+async fn durable_request_withdrawal(
+    State(state): State<DurableAppState>,
+    Json(req): Json<WithdrawalReq>,
+) -> impl IntoResponse {
+    if req.intent.amount_atomic <= 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "withdrawal amount must be positive" })),
+        );
+    }
+
+    if !state
+        .policy_config
+        .allowed_destinations
+        .contains(&req.intent.destination)
+    {
+        let reason = format!(
+            "destination '{}' is not on the synthetic allowlist",
+            req.intent.destination
+        );
+        let payload = serde_json::json!({
+            "intent_id": req.intent.intent_id,
+            "reason": reason,
+        })
+        .to_string();
+        if let Err(err) = state
+            .ledger
+            .append_audit_outbox(&req.correlation_id, "WITHDRAWAL_POLICY_REJECTED", &payload)
+            .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            );
+        }
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": reason })),
+        );
+    }
+
+    let intent_digest_hex = req.intent.digest_hex();
+    let withdraw_req = DurableWithdrawalRequest {
+        intent_id: &req.intent.intent_id,
+        account_id: &req.intent.account_id,
+        asset: &req.intent.asset,
+        amount_atomic: req.intent.amount_atomic,
+        destination: &req.intent.destination,
+        nonce: req.intent.nonce,
+        intent_digest_hex: &intent_digest_hex,
+        idempotency_key: &req.idempotency_key,
+        correlation_id: &req.correlation_id,
+        velocity_cap_atomic: state.policy_config.velocity_cap_atomic,
+        velocity_window_secs: state.policy_config.velocity_window_secs,
+    };
+
+    match state.ledger.submit_durable_withdrawal(&withdraw_req).await {
+        Ok(entry) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "intent_id": req.intent.intent_id,
+                "intent_digest_hex": intent_digest_hex,
+                "status": IntentStatus::Pending,
+                "ledger_entry_id": entry.entry_id,
+            })),
+        ),
+        Err(err) => {
+            let status = match &err {
+                LedgerError::IdempotencyConflict(_) => StatusCode::CONFLICT,
+                LedgerError::InsufficientBalance { account_id, .. }
+                    if account_id == "velocity_window" =>
+                {
+                    StatusCode::FORBIDDEN
+                }
+                LedgerError::AccountNotFound(_)
+                | LedgerError::InvalidPostings
+                | LedgerError::Overflow
+                | LedgerError::MixedAssets
+                | LedgerError::UnbalancedEntry(_)
+                | LedgerError::InsufficientBalance { .. } => StatusCode::BAD_REQUEST,
+                LedgerError::AccountExists(_)
+                | LedgerError::Database(_)
+                | LedgerError::Audit(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (status, Json(serde_json::json!({ "error": err.to_string() })))
+        }
+    }
+}
+
+async fn durable_approve_withdrawal(
+    State(state): State<DurableAppState>,
+    Path(intent_id): Path<String>,
+    Json(req): Json<ApproveReq>,
+) -> impl IntoResponse {
+    if !state
+        .policy_config
+        .authorized_approvers
+        .contains(&req.approver)
+    {
+        let reason = format!("approver '{}' is not authorized", req.approver);
+        let payload = serde_json::json!({
+            "intent_id": intent_id,
+            "approver": req.approver,
+            "reason": reason,
+        })
+        .to_string();
+        if let Err(err) = state
+            .ledger
+            .append_audit_outbox(&req.correlation_id, "WITHDRAWAL_APPROVAL_REJECTED", &payload)
+            .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            );
+        }
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": reason })),
+        );
+    }
+
+    let approval = match state
+        .ledger
+        .approve_durable_withdrawal(
+            &intent_id,
+            &req.approver,
+            state.policy_config.min_approvals,
+            &req.correlation_id,
+        )
+        .await
+    {
+        Ok(approval) => approval,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            );
+        }
+    };
+
+    match approval.status.as_str() {
+        "Pending" => (
+            StatusCode::OK,
+            Json(serde_json::json!(ApproveResp {
+                intent_id,
+                status: IntentStatus::Pending,
+                receipt: None,
+            })),
+        ),
+        "Approved" => {
+            let digest_bytes = match hex::decode(&approval.intent_digest_hex) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({
+                            "error": format!("invalid persisted intent digest hex: {err}")
+                        })),
+                    );
+                }
+            };
+            let digest: [u8; 32] = match digest_bytes.try_into() {
+                Ok(arr) => arr,
+                Err(_) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({
+                            "error": "persisted intent digest is not 32 bytes"
+                        })),
+                    );
+                }
+            };
+
+            let (group_public_key_hex, signature_hex) = {
+                let mut cluster = state.frost.lock().expect("frost mutex poisoned");
+                let session_id = SessionId(format!("intent-{intent_id}"));
+                let sig_bytes = match cluster.sign_message(&session_id, &digest) {
+                    Ok(sig) => sig,
+                    Err(err) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": err.to_string() })),
+                        );
+                    }
+                };
+                if let Err(err) = cluster.verify_signature(&digest, &sig_bytes) {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": err.to_string() })),
+                    );
+                }
+                let group_pk = match cluster.group_public_key_hex() {
+                    Ok(pk) => pk,
+                    Err(err) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": err.to_string() })),
+                        );
+                    }
+                };
+                (group_pk, hex::encode(&sig_bytes))
+            };
+
+            let receipt = SignedWithdrawalReceipt {
+                intent_id: intent_id.clone(),
+                intent_digest_hex: approval.intent_digest_hex,
+                group_public_key_hex,
+                signature_hex,
+                approvers: approval.approvers,
+                signed_at: Utc::now(),
+            };
+            let receipt_json = match serde_json::to_string(&receipt) {
+                Ok(json) => json,
+                Err(err) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": err.to_string() })),
+                    );
+                }
+            };
+
+            if let Err(err) = state
+                .ledger
+                .sign_durable_withdrawal(
+                    &intent_id,
+                    &receipt.signature_hex,
+                    &receipt_json,
+                    &req.correlation_id,
+                )
+                .await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                );
+            }
+
+            (
+                StatusCode::OK,
+                Json(serde_json::json!(ApproveResp {
+                    intent_id,
+                    status: IntentStatus::Signed,
+                    receipt: Some(receipt),
+                })),
+            )
+        }
+        other => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("unexpected approval status '{other}'")
+            })),
+        ),
+    }
+}
+
+async fn durable_relay_audit(
+    State(state): State<DurableAppState>,
+) -> impl IntoResponse {
+    match state.outbox.deliver_one(&state.redis_audit).await {
+        Ok(delivered) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "delivered": delivered,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        ),
+    }
+}
+
+async fn durable_ledger_invariants(
+    State(state): State<DurableAppState>,
+) -> impl IntoResponse {
+    match state.ledger.verify_invariants().await {
+        Ok(ledger_report) => {
+            let events = state.redis_audit.snapshot().await.unwrap_or_default();
+            let pending = state.outbox.pending_count().await.unwrap_or(-1);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ledger": ledger_report,
+                    "audit_chain_valid": verify_audit_chain(&events),
+                    "audit_event_count": events.len(),
+                    "audit_outbox_pending": pending,
+                })),
+            )
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1322,523 +1840,5 @@ mod tests {
         assert_eq!(a2["status"], "Signed");
         assert!(state.ledger.verify_invariants().is_green());
         assert!(state.audit.verify_chain());
-    }
-}
-
-#[derive(Clone)]
-pub struct DurableAppState {
-    pub ledger: Arc<PostgresLedger>,
-    pub outbox: Arc<PostgresAuditOutbox>,
-    pub redis_audit: Arc<RedisAuditBus>,
-    pub policy_config: PolicyConfig,
-    pub policy: Arc<Mutex<SigningPolicyEngine>>,
-    pub frost: Arc<Mutex<FrostCustodyCluster>>,
-}
-
-impl DurableAppState {
-    pub async fn new(
-        database_url: &str,
-        redis_url: &str,
-        redis_stream_key: &str,
-        policy_config: PolicyConfig,
-        frost_seed: u64,
-    ) -> Result<Self, String> {
-        let pool = PgPool::connect(database_url)
-            .await
-            .map_err(|e| format!("PostgreSQL connect failed: {e}"))?;
-        let ledger = Arc::new(PostgresLedger::new(pool.clone()));
-        ledger
-            .run_migrations()
-            .await
-            .map_err(|e| format!("PostgreSQL migrations failed: {e}"))?;
-
-        ledger
-            .ensure_account("sys_omnibus_SYN_BTC", "SYN_BTC", AccountKind::SystemOmnibus)
-            .await
-            .map_err(|e| format!("seed omnibus account failed: {e}"))?;
-        ledger
-            .ensure_account("escrow_withdraw_SYN_BTC", "SYN_BTC", AccountKind::Escrow)
-            .await
-            .map_err(|e| format!("seed escrow account failed: {e}"))?;
-
-        let redis_audit = Arc::new(
-            RedisAuditBus::new(redis_url, redis_stream_key)
-                .map_err(|e| format!("Redis audit setup failed: {e}"))?,
-        );
-        redis_audit
-            .recover_from_stream()
-            .await
-            .map_err(|e| format!("Redis audit recovery failed: {e}"))?;
-
-        let cluster = FrostCustodyCluster::new_dkg(2, 3, frost_seed)
-            .map_err(|e| format!("FROST setup failed: {e}"))?;
-
-        Ok(Self {
-            ledger,
-            outbox: Arc::new(PostgresAuditOutbox::new(pool)),
-            redis_audit,
-            policy_config: policy_config.clone(),
-            policy: Arc::new(Mutex::new(SigningPolicyEngine::new(policy_config))),
-            frost: Arc::new(Mutex::new(cluster)),
-        })
-    }
-}
-
-/// Builds the durable exchange API router protected by Ed25519 request signatures and scoped keys (`H-007`).
-pub fn build_durable_authenticated_router(
-    state: DurableAppState,
-    auth_guard: ApiAuthGuard,
-) -> Router {
-    let read_routes = Router::new()
-        .route("/v1/ledger/invariants", get(durable_ledger_invariants))
-        .route_layer(middleware::from_fn_with_state(
-            (auth_guard.clone(), ApiScope::Read),
-            require_scope_middleware,
-        ));
-
-    let trade_routes = Router::new()
-        .route("/v1/accounts", post(durable_create_account))
-        .route("/v1/deposits", post(durable_deposit))
-        .route("/v1/transfers", post(durable_transfer))
-        .route("/v1/audit/relay", post(durable_relay_audit))
-        .route_layer(middleware::from_fn_with_state(
-            (auth_guard.clone(), ApiScope::Trade),
-            require_scope_middleware,
-        ));
-
-    let withdraw_routes = Router::new()
-        .route("/v1/withdrawals", post(durable_request_withdrawal))
-        .route(
-            "/v1/withdrawals/{intent_id}/approve",
-            post(durable_approve_withdrawal),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            (auth_guard, ApiScope::Withdraw),
-            require_scope_middleware,
-        ));
-
-    Router::new()
-        .route("/health", get(durable_health).options(testnet_preflight))
-        .route("/v1/testnet/status", get(binance::status).options(testnet_preflight))
-        .route("/v1/testnet/market", get(binance::market).options(testnet_preflight))
-        .route("/v1/testnet/account", get(binance::account).options(testnet_preflight))
-        .route("/v1/testnet/orders", post(binance::place_order).options(testnet_preflight))
-        .route("/v1/ledger/invariants", axum::routing::options(testnet_preflight))
-        .route("/v1/accounts", axum::routing::options(testnet_preflight))
-        .route("/v1/deposits", axum::routing::options(testnet_preflight))
-        .route("/v1/transfers", axum::routing::options(testnet_preflight))
-        .route("/v1/withdrawals", axum::routing::options(testnet_preflight))
-        .route(
-            "/v1/withdrawals/{intent_id}/approve",
-            axum::routing::options(testnet_preflight),
-        )
-        .route("/v1/audit/relay", axum::routing::options(testnet_preflight))
-        .merge(read_routes)
-        .merge(trade_routes)
-        .merge(withdraw_routes)
-        .layer(middleware::from_fn(local_web_cors))
-        .with_state(state)
-}
-
-async fn durable_health() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({ "status": "ok", "mode": "durable-postgres-redis" })),
-    )
-}
-
-async fn durable_create_account(
-    State(state): State<DurableAppState>,
-    Json(req): Json<CreateAccountReq>,
-) -> impl IntoResponse {
-    match state
-        .ledger
-        .create_account_with_audit(
-            &req.account_id,
-            &req.asset,
-            AccountKind::UserLiability,
-            &req.account_id,
-        )
-        .await
-    {
-        Ok(account) => (StatusCode::CREATED, Json(serde_json::json!(account))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        ),
-    }
-}
-
-async fn durable_deposit(
-    State(state): State<DurableAppState>,
-    Json(req): Json<DepositReq>,
-) -> impl IntoResponse {
-    if req.amount_atomic <= 0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "deposit amount must be positive" })),
-        );
-    }
-    let omnibus = format!("sys_omnibus_{}", req.asset);
-    match state
-        .ledger
-        .post_entry_with_audit(
-            &req.idempotency_key,
-            &req.correlation_id,
-            "durable synthetic deposit",
-            vec![
-                Posting {
-                    account_id: omnibus,
-                    amount_atomic: -i128::from(req.amount_atomic),
-                },
-                Posting {
-                    account_id: req.account_id,
-                    amount_atomic: i128::from(req.amount_atomic),
-                },
-            ],
-            "DEPOSIT_POSTED",
-        )
-        .await
-    {
-        Ok(entry) => (StatusCode::OK, Json(serde_json::json!(entry))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        ),
-    }
-}
-
-async fn durable_transfer(
-    State(state): State<DurableAppState>,
-    Json(req): Json<TransferReq>,
-) -> impl IntoResponse {
-    if req.amount_atomic <= 0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "transfer amount must be positive" })),
-        );
-    }
-    match state
-        .ledger
-        .post_entry_with_audit(
-            &req.idempotency_key,
-            &req.correlation_id,
-            "durable synthetic internal transfer",
-            vec![
-                Posting {
-                    account_id: req.from_account,
-                    amount_atomic: -i128::from(req.amount_atomic),
-                },
-                Posting {
-                    account_id: req.to_account,
-                    amount_atomic: i128::from(req.amount_atomic),
-                },
-            ],
-            "TRANSFER_POSTED",
-        )
-        .await
-    {
-        Ok(entry) => (StatusCode::OK, Json(serde_json::json!(entry))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        ),
-    }
-}
-
-async fn durable_request_withdrawal(
-    State(state): State<DurableAppState>,
-    Json(req): Json<WithdrawalReq>,
-) -> impl IntoResponse {
-    if req.intent.amount_atomic <= 0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "withdrawal amount must be positive" })),
-        );
-    }
-
-    if !state
-        .policy_config
-        .allowed_destinations
-        .contains(&req.intent.destination)
-    {
-        let reason = format!(
-            "destination '{}' is not on the synthetic allowlist",
-            req.intent.destination
-        );
-        let payload = serde_json::json!({
-            "intent_id": req.intent.intent_id,
-            "reason": reason,
-        })
-        .to_string();
-        if let Err(err) = state
-            .ledger
-            .append_audit_outbox(&req.correlation_id, "WITHDRAWAL_POLICY_REJECTED", &payload)
-            .await
-        {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            );
-        }
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": reason })),
-        );
-    }
-
-    let intent_digest_hex = req.intent.digest_hex();
-    let withdraw_req = DurableWithdrawalRequest {
-        intent_id: &req.intent.intent_id,
-        account_id: &req.intent.account_id,
-        asset: &req.intent.asset,
-        amount_atomic: req.intent.amount_atomic,
-        destination: &req.intent.destination,
-        nonce: req.intent.nonce,
-        intent_digest_hex: &intent_digest_hex,
-        idempotency_key: &req.idempotency_key,
-        correlation_id: &req.correlation_id,
-        velocity_cap_atomic: state.policy_config.velocity_cap_atomic,
-        velocity_window_secs: state.policy_config.velocity_window_secs,
-    };
-
-    match state.ledger.submit_durable_withdrawal(&withdraw_req).await {
-        Ok(entry) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({
-                "intent_id": req.intent.intent_id,
-                "intent_digest_hex": intent_digest_hex,
-                "status": IntentStatus::Pending,
-                "ledger_entry_id": entry.entry_id,
-            })),
-        ),
-        Err(err) => {
-            let status = match &err {
-                LedgerError::IdempotencyConflict(_) => StatusCode::CONFLICT,
-                LedgerError::InsufficientBalance { account_id, .. }
-                    if account_id == "velocity_window" =>
-                {
-                    StatusCode::FORBIDDEN
-                }
-                LedgerError::AccountNotFound(_)
-                | LedgerError::InvalidPostings
-                | LedgerError::Overflow
-                | LedgerError::MixedAssets
-                | LedgerError::UnbalancedEntry(_)
-                | LedgerError::InsufficientBalance { .. } => StatusCode::BAD_REQUEST,
-                LedgerError::AccountExists(_)
-                | LedgerError::Database(_)
-                | LedgerError::Audit(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            (status, Json(serde_json::json!({ "error": err.to_string() })))
-        }
-    }
-}
-
-async fn durable_approve_withdrawal(
-    State(state): State<DurableAppState>,
-    Path(intent_id): Path<String>,
-    Json(req): Json<ApproveReq>,
-) -> impl IntoResponse {
-    if !state
-        .policy_config
-        .authorized_approvers
-        .contains(&req.approver)
-    {
-        let reason = format!("approver '{}' is not authorized", req.approver);
-        let payload = serde_json::json!({
-            "intent_id": intent_id,
-            "approver": req.approver,
-            "reason": reason,
-        })
-        .to_string();
-        if let Err(err) = state
-            .ledger
-            .append_audit_outbox(&req.correlation_id, "WITHDRAWAL_APPROVAL_REJECTED", &payload)
-            .await
-        {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            );
-        }
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": reason })),
-        );
-    }
-
-    let approval = match state
-        .ledger
-        .approve_durable_withdrawal(
-            &intent_id,
-            &req.approver,
-            state.policy_config.min_approvals,
-            &req.correlation_id,
-        )
-        .await
-    {
-        Ok(approval) => approval,
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            );
-        }
-    };
-
-    match approval.status.as_str() {
-        "Pending" => (
-            StatusCode::OK,
-            Json(serde_json::json!(ApproveResp {
-                intent_id,
-                status: IntentStatus::Pending,
-                receipt: None,
-            })),
-        ),
-        "Approved" => {
-            let digest_bytes = match hex::decode(&approval.intent_digest_hex) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({
-                            "error": format!("invalid persisted intent digest hex: {err}")
-                        })),
-                    );
-                }
-            };
-            let digest: [u8; 32] = match digest_bytes.try_into() {
-                Ok(arr) => arr,
-                Err(_) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({
-                            "error": "persisted intent digest is not 32 bytes"
-                        })),
-                    );
-                }
-            };
-
-            let (group_public_key_hex, signature_hex) = {
-                let mut cluster = state.frost.lock().expect("frost mutex poisoned");
-                let session_id = SessionId(format!("intent-{intent_id}"));
-                let sig_bytes = match cluster.sign_message(&session_id, &digest) {
-                    Ok(sig) => sig,
-                    Err(err) => {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({ "error": err.to_string() })),
-                        );
-                    }
-                };
-                if let Err(err) = cluster.verify_signature(&digest, &sig_bytes) {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": err.to_string() })),
-                    );
-                }
-                let group_pk = match cluster.group_public_key_hex() {
-                    Ok(pk) => pk,
-                    Err(err) => {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({ "error": err.to_string() })),
-                        );
-                    }
-                };
-                (group_pk, hex::encode(&sig_bytes))
-            };
-
-            let receipt = SignedWithdrawalReceipt {
-                intent_id: intent_id.clone(),
-                intent_digest_hex: approval.intent_digest_hex,
-                group_public_key_hex,
-                signature_hex,
-                approvers: approval.approvers,
-                signed_at: Utc::now(),
-            };
-            let receipt_json = match serde_json::to_string(&receipt) {
-                Ok(json) => json,
-                Err(err) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": err.to_string() })),
-                    );
-                }
-            };
-
-            if let Err(err) = state
-                .ledger
-                .sign_durable_withdrawal(
-                    &intent_id,
-                    &receipt.signature_hex,
-                    &receipt_json,
-                    &req.correlation_id,
-                )
-                .await
-            {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": err.to_string() })),
-                );
-            }
-
-            (
-                StatusCode::OK,
-                Json(serde_json::json!(ApproveResp {
-                    intent_id,
-                    status: IntentStatus::Signed,
-                    receipt: Some(receipt),
-                })),
-            )
-        }
-        other => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": format!("unexpected approval status '{other}'")
-            })),
-        ),
-    }
-}
-
-async fn durable_relay_audit(
-    State(state): State<DurableAppState>,
-) -> impl IntoResponse {
-    match state.outbox.deliver_one(&state.redis_audit).await {
-        Ok(delivered) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "delivered": delivered,
-            })),
-        ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        ),
-    }
-}
-
-async fn durable_ledger_invariants(
-    State(state): State<DurableAppState>,
-) -> impl IntoResponse {
-    match state.ledger.verify_invariants().await {
-        Ok(ledger_report) => {
-            let events = state.redis_audit.snapshot().await.unwrap_or_default();
-            let pending = state.outbox.pending_count().await.unwrap_or(-1);
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "ledger": ledger_report,
-                    "audit_chain_valid": verify_audit_chain(&events),
-                    "audit_event_count": events.len(),
-                    "audit_outbox_pending": pending,
-                })),
-            )
-        }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        ),
     }
 }
